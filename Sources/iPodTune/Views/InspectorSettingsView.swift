@@ -1,0 +1,237 @@
+import SwiftUI
+import iPodTuneCore
+
+struct InspectorSettingsView: View {
+    @Bindable var viewModel: AppViewModel
+
+    var body: some View {
+        let device = viewModel.selectedDevice
+
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                // 1. 当前目标设备卡片
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 10) {
+                        IPodIllustrationView(device: device, height: 48)
+                            .frame(width: 46, height: 52)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(device.name)
+                                .font(.system(size: 14, weight: .semibold))
+                            Text("\(device.releaseYears) · \(device.subtitle)")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    HStack(spacing: 6) {
+                        DeviceFactChip(title: "位深", value: "≤ \(device.maxBitDepth)-bit")
+                        DeviceFactChip(title: "采样率", value: device.maxSampleRate >= 48000 ? "44.1/48k" : "44.1kHz")
+                        DeviceFactChip(title: "ALAC", value: device.supportsALAC ? "支持" : "不支持")
+                    }
+
+                    Text(device.hardwareNotes)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 2)
+                }
+                .padding(12)
+                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10)
+                        .strokeBorder(Color.primary.opacity(0.07), lineWidth: 1)
+                )
+
+                // 2. 一键推荐预设
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("快捷预设")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.secondary)
+
+                    VStack(spacing: 6) {
+                        ForEach(ConversionPreset.allCases, id: \.self) { preset in
+                            PresetRowButton(
+                                preset: preset,
+                                supported: device.supports(format: preset.targetFormat),
+                                isActive: isPresetActive(preset),
+                                isConverting: viewModel.isConverting
+                            ) {
+                                viewModel.applyPreset(preset)
+                            }
+                        }
+                    }
+                }
+
+                Divider()
+
+                // 3. 精细编码参数（带设备安全护栏）
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("输出参数（已锁定为当前设备安全规格）")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.secondary)
+
+                    LabeledContent("音频格式") {
+                        Picker("", selection: $viewModel.config.format) {
+                            ForEach(device.supportedFormats) { fmt in
+                                Text(fmt.displayName).tag(fmt)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 155)
+                        .onChange(of: viewModel.config.format) { _, _ in
+                            viewModel.config.sanitize(for: device, adaptArtworkMode: false)
+                        }
+                    }
+
+                    if viewModel.config.format.supportsBitrateSelection {
+                        let bitrates = device.allowedBitrates(for: viewModel.config.format)
+                        LabeledContent("比特率") {
+                            Picker("", selection: $viewModel.config.bitrateKbps) {
+                                ForEach(bitrates, id: \.self) { br in
+                                    Text("\(br) kbps").tag(br)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(width: 155)
+                        }
+                    }
+
+                    LabeledContent("采样率") {
+                        Picker("", selection: $viewModel.config.sampleRate) {
+                            ForEach(device.supportedSampleRates, id: \.self) { rate in
+                                Text(rate == 44100 ? "44.1 kHz (CD 标准)" : "\(rate / 1000) kHz").tag(rate)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 155)
+                    }
+
+                    if viewModel.config.format.isLossless {
+                        LabeledContent("采样位深") {
+                            Picker("", selection: $viewModel.config.bitDepth) {
+                                ForEach(device.allowedBitDepths, id: \.self) { depth in
+                                    Text("\(depth)-bit").tag(depth)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(width: 155)
+                        }
+                    }
+
+                    LabeledContent("专辑封面") {
+                        Picker("", selection: $viewModel.config.artworkMode) {
+                            ForEach(ArtworkHandlingMode.allCases) { mode in
+                                Text(shortArtworkLabel(mode, device: device)).tag(mode)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 155)
+                    }
+                }
+                .font(.system(size: 12.5))
+                .disabled(viewModel.isConverting)
+
+                Divider()
+
+                // 4. 工作流选项
+                VStack(alignment: .leading, spacing: 9) {
+                    Text("同步与导出选项")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.secondary)
+
+                    Toggle("原生兼容歌曲直通复制（免二次压缩）", isOn: $viewModel.config.copyCompatibleDirectly)
+                    Toggle("保留原专辑文件夹层级", isOn: $viewModel.config.preserveFolderStructure)
+                    Toggle("转换完成后自动导入 Apple Music", isOn: $viewModel.config.importToAppleMusic)
+                }
+                .font(.system(size: 12))
+                .disabled(viewModel.isConverting)
+            }
+            .padding(14)
+        }
+        .background(Color(nsColor: .underPageBackgroundColor))
+    }
+
+    private func isPresetActive(_ preset: ConversionPreset) -> Bool {
+        switch preset {
+        case .losslessALAC:
+            return viewModel.config.format == .alac
+        case .balancedAAC:
+            return viewModel.config.format == .aac && viewModel.config.bitrateKbps == 256
+        case .highCapacityAAC:
+            return viewModel.config.format == .aac && viewModel.config.bitrateKbps == 128
+        case .universalMP3:
+            return viewModel.config.format == .mp3 && viewModel.config.bitrateKbps == 320
+        case .uncompressedAIFF:
+            return viewModel.config.format == .aiff
+        }
+    }
+
+    private func shortArtworkLabel(_ mode: ArtworkHandlingMode, device: IPodDevice) -> String {
+        switch mode {
+        case .optimizeForDevice:
+            let dim = device.maxArtworkDimension ?? 600
+            return "优化 ≤\(dim)px JPEG"
+        case .stripArtwork:
+            return "剥离封面省空间"
+        case .keepOriginal:
+            return "保留原始封面"
+        }
+    }
+}
+
+private struct PresetRowButton: View {
+    let preset: ConversionPreset
+    let supported: Bool
+    let isActive: Bool
+    let isConverting: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(preset.rawValue)
+                        .font(.system(size: 12, weight: .medium))
+                    Text(supported ? preset.subtitle : "当前机型官方不支持 \(preset.targetFormat.rawValue)")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(supported ? Color.secondary : Color.orange)
+                }
+                Spacer()
+                if isActive && supported {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.tint)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(
+                (isActive && supported)
+                    ? Color.accentColor.opacity(0.12)
+                    : Color(nsColor: .controlBackgroundColor),
+                in: RoundedRectangle(cornerRadius: 8)
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(!supported || isConverting)
+        .opacity(supported ? 1.0 : 0.55)
+    }
+}
+
+private struct DeviceFactChip: View {
+    let title: String
+    let value: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(title)
+                .font(.system(size: 9.5))
+                .foregroundStyle(.tertiary)
+            Text(value)
+                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+    }
+}
