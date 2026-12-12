@@ -53,6 +53,10 @@ struct TrackQueueView: View {
                                 device: viewModel.selectedDevice,
                                 config: viewModel.config,
                                 isConverting: viewModel.isConverting,
+                                isCurrentPlaybackTrack: viewModel.audioPlayer.currentTrackID == track.id,
+                                isPlaying: viewModel.audioPlayer.currentTrackID == track.id && viewModel.audioPlayer.isPlaying,
+                                isPlaybackLoading: viewModel.audioPlayer.currentTrackID == track.id && viewModel.audioPlayer.isLoading,
+                                onTogglePlay: { viewModel.togglePlayback(for: track) },
                                 onReveal: { viewModel.revealTrackInFinder(track) },
                                 onRemove: { viewModel.removeTrack(track) }
                             )
@@ -60,6 +64,19 @@ struct TrackQueueView: View {
                     }
                     .padding(12)
                 }
+            }
+
+            if let playingTrack = viewModel.currentPlayingTrack {
+                Divider()
+                MiniPlayerBar(
+                    track: playingTrack,
+                    device: viewModel.selectedDevice,
+                    player: viewModel.audioPlayer,
+                    canSkip: viewModel.tracks.count > 1,
+                    onPrevious: { viewModel.playPreviousTrack() },
+                    onNext: { viewModel.playNextTrack() },
+                    onClose: { viewModel.audioPlayer.stop() }
+                )
             }
 
             Divider()
@@ -92,6 +109,20 @@ struct TrackQueueView: View {
             }
 
             Spacer()
+
+            Button("添加文件") {
+                viewModel.pickFiles()
+            }
+            .buttonStyle(.borderless)
+            .font(.system(size: 12))
+            .disabled(viewModel.isConverting)
+
+            Button("添加文件夹") {
+                viewModel.pickFolder()
+            }
+            .buttonStyle(.borderless)
+            .font(.system(size: 12))
+            .disabled(viewModel.isConverting)
 
             Button("清空列表") {
                 viewModel.clearQueue()
@@ -281,20 +312,50 @@ private struct TrackRowView: View {
     let device: IPodDevice
     let config: ConversionConfig
     let isConverting: Bool
+    let isCurrentPlaybackTrack: Bool
+    let isPlaying: Bool
+    let isPlaybackLoading: Bool
+    let onTogglePlay: () -> Void
     let onReveal: () -> Void
     let onRemove: () -> Void
+
+    @State private var isHoveringArtwork = false
 
     var body: some View {
         let compat = track.compatibility(for: device)
         let willCopy = AudioConverterService.shouldCopyDirectly(track: track, device: device, config: config)
 
         HStack(spacing: 12) {
-            // 封面/格式图标：当当前目标 iPod 支持显示专辑封面且歌曲含封面时直接显示真实封面
-            TrackArtworkThumbView(
-                artworkData: track.artworkData,
-                showArtwork: device.supportsArtwork,
-                hasArtworkInSource: track.metadata?.hasArtwork == true
-            )
+            // 封面/格式图标：点击可直接播放或暂停该首歌曲
+            Button(action: onTogglePlay) {
+                ZStack {
+                    TrackArtworkThumbView(
+                        artworkData: track.artworkData,
+                        showArtwork: device.supportsArtwork,
+                        hasArtworkInSource: track.metadata?.hasArtwork == true
+                    )
+
+                    if isPlaybackLoading {
+                        RoundedRectangle(cornerRadius: 7)
+                            .fill(Color.black.opacity(0.45))
+                            .frame(width: 44, height: 44)
+                        ProgressView()
+                            .controlSize(.small)
+                    } else if isPlaying || isHoveringArtwork || isCurrentPlaybackTrack {
+                        RoundedRectangle(cornerRadius: 7)
+                            .fill(Color.black.opacity(isPlaying ? 0.36 : 0.44))
+                            .frame(width: 44, height: 44)
+                        Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            .onHover { hovering in
+                isHoveringArtwork = hovering
+            }
+            .help(isPlaying ? "暂停播放" : "试听此歌曲")
 
             // 标题与技术参数
             VStack(alignment: .leading, spacing: 3) {
@@ -341,7 +402,15 @@ private struct TrackRowView: View {
             statusView(compat: compat)
 
             // 操作按钮
-            HStack(spacing: 4) {
+            HStack(spacing: 6) {
+                Button(action: onTogglePlay) {
+                    Image(systemName: isPlaying ? "pause.circle.fill" : "play.circle")
+                        .font(.system(size: 15))
+                        .foregroundStyle(isCurrentPlaybackTrack ? Color.accentColor : Color.secondary)
+                }
+                .buttonStyle(.borderless)
+                .help(isPlaying ? "暂停播放" : "播放试听")
+
                 Button {
                     onReveal()
                 } label: {
@@ -366,10 +435,18 @@ private struct TrackRowView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+        .background(
+            isCurrentPlaybackTrack
+                ? Color.accentColor.opacity(0.08)
+                : Color(nsColor: .controlBackgroundColor),
+            in: RoundedRectangle(cornerRadius: 10)
+        )
         .overlay(
             RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
+                .strokeBorder(
+                    isCurrentPlaybackTrack ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.06),
+                    lineWidth: isCurrentPlaybackTrack ? 1.2 : 1
+                )
         )
     }
 
@@ -535,5 +612,154 @@ private struct SummaryBannerView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
         .background(Color.green.opacity(0.10))
+    }
+}
+
+/// 底部内置迷你试听播放条
+private struct MiniPlayerBar: View {
+    let track: AudioTrack
+    let device: IPodDevice
+    @Bindable var player: AudioPlayerService
+    let canSkip: Bool
+    let onPrevious: () -> Void
+    let onNext: () -> Void
+    let onClose: () -> Void
+
+    @State private var isScrubbing = false
+    @State private var scrubValue: Double = 0
+
+    private var displayedTime: Double {
+        isScrubbing ? scrubValue : player.currentTime
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            // 迷你封面 + 曲目信息
+            HStack(spacing: 9) {
+                TrackArtworkThumbView(
+                    artworkData: track.artworkData,
+                    showArtwork: device.supportsArtwork,
+                    hasArtworkInSource: track.metadata?.hasArtwork == true
+                )
+                .scaleEffect(0.82)
+                .frame(width: 36, height: 36)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(track.displayTitle)
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1)
+                    if let err = player.playbackError {
+                        Text(err)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.red)
+                            .lineLimit(1)
+                    } else {
+                        Text(track.displayArtistAlbum)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                .frame(width: 135, alignment: .leading)
+            }
+
+            // 播放控制按钮
+            HStack(spacing: 10) {
+                Button(action: onPrevious) {
+                    Image(systemName: "backward.fill")
+                        .font(.system(size: 12))
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSkip)
+                .foregroundStyle(canSkip ? Color.primary : Color.secondary.opacity(0.4))
+
+                Button {
+                    player.togglePlay(track: track)
+                } label: {
+                    if player.isLoading {
+                        ProgressView()
+                            .controlSize(.small)
+                            .frame(width: 22, height: 22)
+                    } else {
+                        Image(systemName: player.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                            .font(.system(size: 22))
+                            .foregroundStyle(Color.accentColor)
+                    }
+                }
+                .buttonStyle(.plain)
+
+                Button(action: onNext) {
+                    Image(systemName: "forward.fill")
+                        .font(.system(size: 12))
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSkip)
+                .foregroundStyle(canSkip ? Color.primary : Color.secondary.opacity(0.4))
+            }
+
+            // 进度滑块与时间
+            HStack(spacing: 6) {
+                Text(formatTime(displayedTime))
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 34, alignment: .trailing)
+
+                Slider(
+                    value: Binding(
+                        get: { displayedTime },
+                        set: { newVal in
+                            scrubValue = newVal
+                        }
+                    ),
+                    in: 0...max(player.duration, 0.1)
+                ) { editing in
+                    isScrubbing = editing
+                    if !editing {
+                        player.seek(to: scrubValue)
+                    }
+                }
+                .controlSize(.mini)
+                .disabled(player.duration <= 0 || player.isLoading)
+
+                Text(formatTime(player.duration))
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 34, alignment: .leading)
+            }
+
+            // 音量滑块
+            HStack(spacing: 4) {
+                Image(systemName: player.volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                Slider(
+                    value: Binding(
+                        get: { Double(player.volume) },
+                        set: { player.volume = Float($0) }
+                    ),
+                    in: 0...1
+                )
+                .controlSize(.mini)
+                .frame(width: 64)
+            }
+
+            // 关闭迷你播放器
+            Button(action: onClose) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help("停止播放并关闭播放条")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Color(nsColor: .controlBackgroundColor))
+    }
+
+    private func formatTime(_ seconds: Double) -> String {
+        guard seconds.isFinite && seconds >= 0 else { return "0:00" }
+        let total = Int(seconds.rounded(.down))
+        return String(format: "%d:%02d", total / 60, total % 60)
     }
 }

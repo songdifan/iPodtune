@@ -28,19 +28,25 @@ final class AppViewModel {
     var statusNotice: String?
     var lastSummary: ConversionSummary?
 
-    // 工具环境
+    // 工具环境与播放器
     let toolLocator: ToolLocator
+    let audioPlayer: AudioPlayerService
     private let probeService: MediaProbeService
     private let converterService: AudioConverterService
     private var conversionTask: Task<Void, Never>?
 
     init(toolLocator: ToolLocator = ToolLocator()) {
         self.toolLocator = toolLocator
+        self.audioPlayer = AudioPlayerService(locator: toolLocator)
         self.probeService = MediaProbeService(locator: toolLocator)
         self.converterService = AudioConverterService(locator: toolLocator)
         var initialConfig = ConversionConfig()
         initialConfig.sanitize(for: IPodCatalog.defaultDevice, adaptArtworkMode: true)
         self.config = initialConfig
+
+        self.audioPlayer.onTrackFinished = { [weak self] in
+            self?.playNextTrack()
+        }
     }
 
     // MARK: - 统计计算属性
@@ -194,13 +200,50 @@ final class AppViewModel {
 
     func removeTrack(_ track: AudioTrack) {
         guard !isConverting else { return }
+        if audioPlayer.currentTrackID == track.id {
+            audioPlayer.stop()
+        }
         tracks.removeAll { $0.id == track.id }
     }
 
     func clearQueue() {
         guard !isConverting else { return }
+        audioPlayer.stop()
         tracks.removeAll()
         lastSummary = nil
+    }
+
+    // MARK: - 音频试听播放控制
+
+    var currentPlayingTrack: AudioTrack? {
+        guard let id = audioPlayer.currentTrackID else { return nil }
+        return tracks.first { $0.id == id }
+    }
+
+    func togglePlayback(for track: AudioTrack) {
+        audioPlayer.togglePlay(track: track)
+    }
+
+    func playPreviousTrack() {
+        guard !tracks.isEmpty else { return }
+        guard let currentID = audioPlayer.currentTrackID,
+              let idx = tracks.firstIndex(where: { $0.id == currentID }) else {
+            audioPlayer.play(track: tracks[0])
+            return
+        }
+        let prevIdx = idx > 0 ? idx - 1 : tracks.count - 1
+        audioPlayer.play(track: tracks[prevIdx])
+    }
+
+    func playNextTrack() {
+        guard !tracks.isEmpty else { return }
+        guard let currentID = audioPlayer.currentTrackID,
+              let idx = tracks.firstIndex(where: { $0.id == currentID }) else {
+            audioPlayer.play(track: tracks[0])
+            return
+        }
+        let nextIdx = (idx + 1) < tracks.count ? idx + 1 : 0
+        audioPlayer.play(track: tracks[nextIdx])
     }
 
     // MARK: - 批量并发转换
