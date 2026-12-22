@@ -113,6 +113,7 @@ public struct IPodLibraryTrack: Identifiable, Hashable, Sendable {
     public let year: Int
     public let audioURL: URL?
     public let artworkURL: URL?
+    public var isMetadataHydratedFromFile: Bool
 
     public init(
         id: UUID = UUID(),
@@ -130,7 +131,8 @@ public struct IPodLibraryTrack: Identifiable, Hashable, Sendable {
         trackNumber: Int = 0,
         year: Int = 0,
         audioURL: URL?,
-        artworkURL: URL?
+        artworkURL: URL?,
+        isMetadataHydratedFromFile: Bool = false
     ) {
         self.id = id
         self.trackID = trackID
@@ -148,6 +150,7 @@ public struct IPodLibraryTrack: Identifiable, Hashable, Sendable {
         self.year = year
         self.audioURL = audioURL
         self.artworkURL = artworkURL
+        self.isMetadataHydratedFromFile = isMetadataHydratedFromFile
     }
 
     public var displayTitle: String {
@@ -252,6 +255,10 @@ public struct ConnectedIPodState: Identifiable, Hashable, Sendable {
     public var usedCapacityRatio: Double {
         guard totalCapacityBytes > 0 else { return 0 }
         return min(1.0, max(0.0, Double(usedCapacityBytes) / Double(totalCapacityBytes)))
+    }
+
+    public var hydratedTrackCount: Int {
+        tracks.filter(\.isMetadataHydratedFromFile).count
     }
 }
 

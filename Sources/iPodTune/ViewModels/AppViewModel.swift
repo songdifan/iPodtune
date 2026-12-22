@@ -46,6 +46,7 @@ final class AppViewModel {
     var activeConnectedIPodID: String?
     var isScanningDevices: Bool = false
     var isRemountingDevice: Bool = false
+    var isRepairingDeviceTags: Bool = false
     var deviceTrackSearchText: String = ""
 
     // 导入到 iPod 弹窗与进度
@@ -270,6 +271,26 @@ final class AppViewModel {
             }
         } catch {
             deviceErrorMessage = "推出设备失败：\(error.localizedDescription)"
+        }
+    }
+
+    func repairConnectedDeviceTags() {
+        guard let connected = activeConnectedIPod, connected.isMounted, !isRepairingDeviceTags else { return }
+        isRepairingDeviceTags = true
+        deviceErrorMessage = nil
+        let sync = self.syncService
+        let cacheDir = self.config.cacheDirectory
+
+        Task {
+            do {
+                let count = try await sync.repairMissingMetadataOnIPod(connected: connected, cacheDirectory: cacheDir)
+                self.isRepairingDeviceTags = false
+                self.statusNotice = "已成功将 \(count) 首歌曲的歌手与专辑信息写回 iPod 机身数据库！"
+                await self.refreshConnectedDevices(autoSelectIfFound: false)
+            } catch {
+                self.isRepairingDeviceTags = false
+                self.deviceErrorMessage = "写回修复 iPod 标签失败：\(error.localizedDescription)"
+            }
         }
     }
 

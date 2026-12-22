@@ -285,6 +285,36 @@ struct ConnectedDeviceView: View {
 
     private func mountedLibraryView(_ connected: ConnectedIPodState) -> some View {
         VStack(spacing: 0) {
+            if connected.hydratedTrackCount > 0 {
+                HStack(spacing: 10) {
+                    Image(systemName: "tag.fill")
+                        .foregroundStyle(Color.accentColor)
+                    Text("已从 M4A / 音频文件内嵌标签自动补全 \(connected.hydratedTrackCount) 首歌曲的歌手与专辑信息（原 iPod 数据库中为空）。")
+                        .font(.system(size: 11.5))
+                        .lineLimit(2)
+                    Spacer()
+                    if connected.canWriteDatabase {
+                        Button {
+                            viewModel.repairConnectedDeviceTags()
+                        } label: {
+                            if viewModel.isRepairingDeviceTags {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Text("同步写回 iPod 机身")
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(viewModel.isRepairingDeviceTags || viewModel.isImportingToDevice)
+                        .help("将补全后的歌手与专辑名写入 iPod 机身数据库，拔线后在 iPod 屏幕上也能正常按歌手浏览")
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(Color.accentColor.opacity(0.09))
+                Divider()
+            }
+
             // 搜索栏与提示
             HStack(spacing: 10) {
                 HStack(spacing: 6) {

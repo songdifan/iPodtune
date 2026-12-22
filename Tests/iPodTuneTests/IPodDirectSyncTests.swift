@@ -161,7 +161,7 @@ final class IPodDirectSyncTests: XCTestCase {
     }
 
     func testLargeProcessOutputNeverDeadlocksAndLiveScanWorks() async throws {
-        // 如果本机挂载了真实 iPod，验证读取大曲库 (>64KB Pipe 缓冲) 不会死锁且准确识别型号
+        // 如果本机挂载了真实 iPod，验证读取大曲库 (>64KB Pipe 缓冲) 不会死锁、准确识别型号，且 M4A 歌手名已从内嵌标签补全
         let mounted = IPodSyncService.findMountedIPodVolumes()
         if !mounted.isEmpty {
             let devices = await syncService.scanConnectedIPods(cacheDirectory: tempDir)
@@ -169,6 +169,12 @@ final class IPodDirectSyncTests: XCTestCase {
             let first = try XCTUnwrap(devices.first)
             XCTAssertTrue(first.isMounted)
             XCTAssertFalse(first.recognizedDevice.name.isEmpty)
+
+            let m4aTracks = first.tracks.filter { $0.audioURL?.pathExtension.lowercased() == "m4a" }
+            if !m4aTracks.isEmpty {
+                let withArtist = m4aTracks.filter { !$0.artist.isEmpty }
+                XCTAssertGreaterThan(withArtist.count, 0, "M4A 歌曲应能从文件内嵌标签自动补全歌手名称")
+            }
         }
     }
 

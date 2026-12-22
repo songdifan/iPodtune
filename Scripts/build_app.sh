@@ -33,9 +33,64 @@ if [[ ! -x "$ROOT_DIR/Resources/bin/ipodtune-gpod" && -x "$ROOT_DIR/Scripts/buil
 fi
 
 if [[ -x "$ROOT_DIR/Resources/bin/ipodtune-gpod" ]]; then
-  mkdir -p "$APP_BUNDLE/Contents/Resources/bin"
+  mkdir -p "$APP_BUNDLE/Contents/Resources/bin" "$APP_BUNDLE/Contents/Frameworks"
   cp "$ROOT_DIR/Resources/bin/ipodtune-gpod" "$APP_BUNDLE/Contents/Resources/bin/ipodtune-gpod"
-  chmod +x "$APP_BUNDLE/Contents/Resources/bin/ipodtune-gpod"
+  chmod 755 "$APP_BUNDLE/Contents/Resources/bin/ipodtune-gpod"
+
+  echo "▶ 正在打包自包含动态库到 Contents/Frameworks ..."
+  python3 - "$APP_BUNDLE/Contents/Resources/bin/ipodtune-gpod" "$APP_BUNDLE/Contents/Frameworks" <<'PY'
+import os, shutil, subprocess, sys
+
+helper_bin = sys.argv[1]
+fw_dir = sys.argv[2]
+
+def otool_deps(path):
+    out = subprocess.check_output(["otool", "-L", path], text=True)
+    deps = []
+    for line in out.splitlines()[1:]:
+        dep = line.strip().split(" (")[0]
+        if dep.startswith("/opt/homebrew/") or dep.startswith("/usr/local/"):
+            deps.append(dep)
+    return deps
+
+copied = {} # basename -> dest_path
+queue = [helper_bin]
+visited = set()
+
+while queue:
+    cur = queue.pop()
+    if cur in visited:
+        continue
+    visited.add(cur)
+    for dep in otool_deps(cur):
+        base = os.path.basename(dep)
+        if base not in copied:
+            real = os.path.realpath(dep)
+            dst = os.path.join(fw_dir, base)
+            shutil.copy2(real, dst)
+            os.chmod(dst, 0o755)
+            copied[base] = dst
+            queue.append(dst)
+
+# 1. 重写 Frameworks 下所有 dylib 的 id 与互相依赖路径
+for base, dst in copied.items():
+    subprocess.check_call(["install_name_tool", "-id", f"@loader_path/{base}", dst])
+    for dep in otool_deps(dst):
+        dep_base = os.path.basename(dep)
+        if dep_base in copied:
+            subprocess.check_call(["install_name_tool", "-change", dep, f"@loader_path/{dep_base}", dst])
+
+# 2. 重写 ipodtune-gpod 的依赖路径
+for dep in otool_deps(helper_bin):
+    dep_base = os.path.basename(dep)
+    if dep_base in copied:
+        subprocess.check_call([
+            "install_name_tool", "-change", dep,
+            f"@executable_path/../../Frameworks/{dep_base}", helper_bin
+        ])
+
+print(f"✔ 已自包含打包 {len(copied)} 个动态库")
+PY
 fi
 
 cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'

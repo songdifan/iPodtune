@@ -413,11 +413,15 @@ static int cmd_list(const char *mount_path, const char *art_cache_dir) {
             char dbid_str[32];
             snprintf(dbid_str, sizeof(dbid_str), "%llu", (unsigned long long)tr->dbid);
 
+            const char *resolved_artist = (tr->artist && tr->artist[0]) ? tr->artist
+                : ((tr->albumartist && tr->albumartist[0]) ? tr->albumartist
+                : ((tr->composer && tr->composer[0]) ? tr->composer : ""));
+
             printf("{");
             printf("\"id\":%u,", (unsigned int)tr->id);
             printf("\"dbid\":"); print_json_escaped(dbid_str); printf(",");
             printf("\"title\":"); print_json_escaped(tr->title ? tr->title : ""); printf(",");
-            printf("\"artist\":"); print_json_escaped(tr->artist ? tr->artist : ""); printf(",");
+            printf("\"artist\":"); print_json_escaped(resolved_artist); printf(",");
             printf("\"album\":"); print_json_escaped(tr->album ? tr->album : ""); printf(",");
             printf("\"genre\":"); print_json_escaped(tr->genre ? tr->genre : ""); printf(",");
             printf("\"filetype\":"); print_json_escaped(tr->filetype ? tr->filetype : ""); printf(",");
@@ -625,7 +629,116 @@ static int cmd_import(const char *mount_path, const char *spec_path, const char 
     return 0;
 }
 
-/* ==================== 子命令 5: init-mock ==================== */
+/* ==================== 子命令 5: repair-tags ==================== */
+static int cmd_repair_tags(const char *mount_path, const char *spec_path, const char *backup_dir) {
+    if (!mount_path || !spec_path) {
+        fprintf(stderr, "Missing --mount or --spec\n");
+        return 1;
+    }
+
+    bootstrap_sysinfo_on_mount(mount_path);
+    backup_existing_databases(mount_path, backup_dir);
+
+    GKeyFile *kf = g_key_file_new();
+    GError *err = NULL;
+    if (!g_key_file_load_from_file(kf, spec_path, G_KEY_FILE_NONE, &err)) {
+        fprintf(stderr, "读取修复清单失败: %s\n", err ? err->message : "unknown");
+        if (err) g_error_free(err);
+        g_key_file_free(kf);
+        return 1;
+    }
+
+    GHashTable *by_dbid = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+    gsize group_count = 0;
+    gchar **groups = g_key_file_get_groups(kf, &group_count);
+    for (gsize i = 0; i < group_count; i++) {
+        gchar *dbid = g_key_file_get_string(kf, groups[i], "dbid", NULL);
+        if (dbid && dbid[0]) {
+            g_hash_table_insert(by_dbid, dbid, g_strdup(groups[i]));
+        } else {
+            g_free(dbid);
+        }
+    }
+
+    Itdb_iTunesDB *itdb = itdb_parse(mount_path, &err);
+    if (!itdb) {
+        fprintf(stderr, "解析 iPod 数据库失败: %s\n", err ? err->message : "unknown");
+        if (err) g_error_free(err);
+        g_hash_table_destroy(by_dbid);
+        g_strfreev(groups);
+        g_key_file_free(kf);
+        return 1;
+    }
+
+    int repaired = 0;
+    for (GList *l = itdb->tracks; l != NULL; l = l->next) {
+        Itdb_Track *tr = (Itdb_Track *)l->data;
+        if (!tr) continue;
+        char dbid_str[32];
+        snprintf(dbid_str, sizeof(dbid_str), "%llu", (unsigned long long)tr->dbid);
+        const gchar *grp = (const gchar *)g_hash_table_lookup(by_dbid, dbid_str);
+        if (!grp) continue;
+
+        bool changed = false;
+        gchar *artist = g_key_file_get_string(kf, grp, "artist", NULL);
+        if (artist && artist[0]) {
+            g_free(tr->artist);
+            tr->artist = g_strdup(artist);
+            if (!tr->albumartist || !tr->albumartist[0]) {
+                g_free(tr->albumartist);
+                tr->albumartist = g_strdup(artist);
+            }
+            changed = true;
+        }
+        g_free(artist);
+
+        gchar *album = g_key_file_get_string(kf, grp, "album", NULL);
+        if (album && album[0]) {
+            g_free(tr->album);
+            tr->album = g_strdup(album);
+            changed = true;
+        }
+        g_free(album);
+
+        gchar *genre = g_key_file_get_string(kf, grp, "genre", NULL);
+        if (genre && genre[0] && (!tr->genre || !tr->genre[0])) {
+            g_free(tr->genre);
+            tr->genre = g_strdup(genre);
+            changed = true;
+        }
+        g_free(genre);
+
+        if (changed) {
+            tr->time_modified = time(NULL);
+            repaired++;
+        }
+    }
+
+    if (repaired > 0) {
+        itdb_start_sync(itdb);
+        if (!itdb_write(itdb, &err)) {
+            fprintf(stderr, "写回修复后的 iPod 数据库失败: %s\n", err ? err->message : "unknown");
+            if (err) g_error_free(err);
+            itdb_stop_sync(itdb);
+            itdb_free(itdb);
+            g_hash_table_destroy(by_dbid);
+            g_strfreev(groups);
+            g_key_file_free(kf);
+            return 1;
+        }
+        itdb_stop_sync(itdb);
+        sync();
+    }
+
+    itdb_free(itdb);
+    g_hash_table_destroy(by_dbid);
+    g_strfreev(groups);
+    g_key_file_free(kf);
+    printf("REPAIRED_OK %d\n", repaired);
+    return 0;
+}
+
+/* ==================== 子命令 6: init-mock ==================== */
 static int cmd_init_mock(const char *mount_path, const char *model_num, const char *name) {
     if (!mount_path) {
         fprintf(stderr, "Missing --mount\n");
@@ -675,6 +788,16 @@ int main(int argc, char **argv) {
             else if (strcmp(argv[i], "--backup-dir") == 0) backup_dir = argv[++i];
         }
         return cmd_import(mount_path, spec_path, backup_dir);
+    } else if (strcmp(cmd, "repair-tags") == 0) {
+        const char *mount_path = NULL;
+        const char *spec_path = NULL;
+        const char *backup_dir = NULL;
+        for (int i = 2; i + 1 < argc; i++) {
+            if (strcmp(argv[i], "--mount") == 0) mount_path = argv[++i];
+            else if (strcmp(argv[i], "--spec") == 0) spec_path = argv[++i];
+            else if (strcmp(argv[i], "--backup-dir") == 0) backup_dir = argv[++i];
+        }
+        return cmd_repair_tags(mount_path, spec_path, backup_dir);
     } else if (strcmp(cmd, "init-mock") == 0) {
         const char *mount_path = NULL;
         const char *model_num = NULL;

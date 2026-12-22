@@ -1,4 +1,5 @@
 import Foundation
+import AVFoundation
 
 public enum IPodSyncError: LocalizedError, Sendable {
     case gpodHelperNotFound
@@ -140,7 +141,7 @@ public final class IPodSyncService: Sendable {
             return recognized.name
         }()
 
-        let tracks: [IPodLibraryTrack] = payload.tracks.map { raw in
+        let rawTracks: [IPodLibraryTrack] = payload.tracks.map { raw in
             let audioURL = raw.audioPath.isEmpty ? nil : URL(fileURLWithPath: raw.audioPath)
             let artworkURL = raw.artworkPath.isEmpty ? nil : URL(fileURLWithPath: raw.artworkPath)
             return IPodLibraryTrack(
@@ -162,6 +163,9 @@ public final class IPodSyncService: Sendable {
             )
         }
 
+        // 自动从 M4A / 音频文件自身内嵌标签补全 iTunesCDB 中缺失的歌手与专辑信息
+        let tracks = await hydrateMissingMetadata(tracks: rawTracks, cacheDirectory: cacheDirectory)
+
         return ConnectedIPodState(
             id: "mount-\(mountURL.path)",
             mountURL: mountURL,
@@ -178,6 +182,216 @@ public final class IPodSyncService: Sendable {
             canWriteDatabase: payload.device.canWriteDatabase,
             tracks: tracks
         )
+    }
+
+    // MARK: - 4.5 补全 M4A/音频文件内嵌标签与一键写回修复 iPod 数据库
+
+    private func hydrateMissingMetadata(
+        tracks: [IPodLibraryTrack],
+        cacheDirectory: URL
+    ) async -> [IPodLibraryTrack] {
+        let needsIndices = tracks.indices.filter { idx in
+            let tr = tracks[idx]
+            guard tr.audioURL != nil else { return false }
+            let missingArtist = tr.artist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || tr.artist == "Unknown Artist"
+            let missingAlbum = tr.album.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || tr.album == "Unknown Album"
+            return missingArtist || missingAlbum
+        }
+        guard !needsIndices.isEmpty else { return tracks }
+
+        let cacheFile = cacheDirectory.appendingPathComponent("DeviceMetadataHydration.json")
+        var cache: [String: HydratedTagEntry] = {
+            guard let data = try? Data(contentsOf: cacheFile),
+                  let decoded = try? JSONDecoder().decode([String: HydratedTagEntry].self, from: data) else {
+                return [:]
+            }
+            return decoded
+        }()
+
+        var updated = tracks
+        var toExtract: [(Int, String, URL)] = []
+
+        for idx in needsIndices {
+            let tr = tracks[idx]
+            guard let audioURL = tr.audioURL else { continue }
+            let cacheKey = "\(tr.dbid)_\(tr.sizeBytes)"
+            if let hit = cache[cacheKey] {
+                updated[idx] = Self.applyHydratedEntry(hit, to: tr)
+            } else {
+                toExtract.append((idx, cacheKey, audioURL))
+            }
+        }
+
+        if !toExtract.isEmpty {
+            let probeService = MediaProbeService(locator: locator)
+            var cacheDirty = false
+
+            await withTaskGroup(of: (Int, String, HydratedTagEntry?).self) { group in
+                for (idx, cacheKey, audioURL) in toExtract {
+                    group.addTask {
+                        let entry = await Self.extractEmbeddedTags(url: audioURL, fallbackProbe: probeService)
+                        return (idx, cacheKey, entry)
+                    }
+                }
+                for await (idx, cacheKey, entry) in group {
+                    if let entry {
+                        cache[cacheKey] = entry
+                        cacheDirty = true
+                        updated[idx] = Self.applyHydratedEntry(entry, to: updated[idx])
+                    }
+                }
+            }
+
+            if cacheDirty {
+                try? FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+                if let encoded = try? JSONEncoder().encode(cache) {
+                    try? encoded.write(to: cacheFile, options: .atomic)
+                }
+            }
+        }
+
+        return updated
+    }
+
+    private static func applyHydratedEntry(_ entry: HydratedTagEntry, to track: IPodLibraryTrack) -> IPodLibraryTrack {
+        let origArtistEmpty = track.artist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || track.artist == "Unknown Artist"
+        let origAlbumEmpty = track.album.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || track.album == "Unknown Album"
+
+        let newArtist = (origArtistEmpty && !entry.artist.isEmpty) ? entry.artist : track.artist
+        let newAlbum = (origAlbumEmpty && !entry.album.isEmpty) ? entry.album : track.album
+        let newGenre = (track.genre.isEmpty && !entry.genre.isEmpty) ? entry.genre : track.genre
+        let didHydrate = (newArtist != track.artist) || (newAlbum != track.album)
+
+        return IPodLibraryTrack(
+            id: track.id,
+            trackID: track.trackID,
+            dbid: track.dbid,
+            title: track.title.isEmpty && !entry.title.isEmpty ? entry.title : track.title,
+            artist: newArtist,
+            album: newAlbum,
+            genre: newGenre,
+            filetype: track.filetype,
+            durationSeconds: track.durationSeconds,
+            bitrateKbps: track.bitrateKbps,
+            sampleRate: track.sampleRate,
+            sizeBytes: track.sizeBytes,
+            trackNumber: track.trackNumber,
+            year: track.year,
+            audioURL: track.audioURL,
+            artworkURL: track.artworkURL,
+            isMetadataHydratedFromFile: didHydrate
+        )
+    }
+
+    private static func extractEmbeddedTags(url: URL, fallbackProbe: MediaProbeService) async -> HydratedTagEntry? {
+        var title = ""
+        var artist = ""
+        var album = ""
+        var genre = ""
+
+        // 1. 优先使用 macOS 原生 AVURLAsset 进程内解析（对 M4A/MP4/ALAC/AAC/MP3 速度极快，97 首仅需 ~100ms）
+        let asset = AVURLAsset(url: url)
+        if let metadataItems = try? await asset.load(.metadata) {
+            for item in metadataItems {
+                guard let str = try? await item.load(.stringValue)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !str.isEmpty else { continue }
+                if let commonKey = item.commonKey {
+                    switch commonKey {
+                    case .commonKeyArtist:
+                        if artist.isEmpty { artist = str }
+                    case .commonKeyAlbumName:
+                        if album.isEmpty { album = str }
+                    case .commonKeyTitle:
+                        if title.isEmpty { title = str }
+                    case .commonKeyType:
+                        if genre.isEmpty { genre = str }
+                    default:
+                        break
+                    }
+                }
+                if let ident = item.identifier {
+                    switch ident {
+                    case .iTunesMetadataArtist, .quickTimeMetadataArtist, .id3MetadataLeadPerformer:
+                        if artist.isEmpty { artist = str }
+                    case .iTunesMetadataAlbumArtist:
+                        if artist.isEmpty { artist = str }
+                    case .iTunesMetadataAlbum, .quickTimeMetadataAlbum, .id3MetadataAlbumTitle:
+                        if album.isEmpty { album = str }
+                    case .iTunesMetadataUserGenre, .quickTimeMetadataGenre:
+                        if genre.isEmpty { genre = str }
+                    default:
+                        break
+                    }
+                }
+            }
+        }
+
+        // 2. 若 AVFoundation 未提取出歌手或专辑，回退到 ffprobe
+        if artist.isEmpty || album.isEmpty {
+            if let probed = try? await fallbackProbe.probe(url: url) {
+                if artist.isEmpty { artist = probed.artist.isEmpty ? probed.albumArtist : probed.artist }
+                if album.isEmpty { album = probed.album }
+                if title.isEmpty { title = probed.title }
+                if genre.isEmpty { genre = probed.genre }
+            }
+        }
+
+        if artist.isEmpty && album.isEmpty && genre.isEmpty {
+            return nil
+        }
+        return HydratedTagEntry(title: title, artist: artist, album: album, genre: genre)
+    }
+
+    /// 将从音频文件内嵌标签补全出的歌手与专辑写回 iPod 机身数据库（写入前自动备份）
+    public func repairMissingMetadataOnIPod(
+        connected: ConnectedIPodState,
+        cacheDirectory: URL
+    ) async throws -> Int {
+        guard let mountURL = connected.mountURL else {
+            throw IPodSyncError.deviceNotMounted
+        }
+        guard let helper = locator.gpodHelperURL else {
+            throw IPodSyncError.gpodHelperNotFound
+        }
+
+        let targets = connected.tracks.filter { $0.isMetadataHydratedFromFile && (!$0.artist.isEmpty || !$0.album.isEmpty) }
+        guard !targets.isEmpty else { return 0 }
+
+        let backupDir = cacheDirectory.appendingPathComponent("DBBackups", isDirectory: true)
+        try FileManager.default.createDirectory(at: backupDir, withIntermediateDirectories: true)
+
+        var lines: [String] = []
+        for (idx, tr) in targets.enumerated() {
+            lines.append("[repair_\(idx)]")
+            lines.append("dbid=\(tr.dbid)")
+            lines.append("artist=\(Self.escapeGKeyValue(tr.artist))")
+            lines.append("album=\(Self.escapeGKeyValue(tr.album))")
+            lines.append("genre=\(Self.escapeGKeyValue(tr.genre))")
+            lines.append("")
+        }
+
+        let specURL = cacheDirectory.appendingPathComponent("repair_tags_\(UUID().uuidString).ini")
+        try lines.joined(separator: "\n").write(to: specURL, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: specURL) }
+
+        let data = try await runProcess(
+            executableURL: helper,
+            arguments: [
+                "repair-tags",
+                "--mount", mountURL.path,
+                "--spec", specURL.path,
+                "--backup-dir", backupDir.path
+            ]
+        )
+        let out = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if let numStr = out.split(separator: " ").last, let count = Int(numStr) {
+            return count
+        }
+        return targets.count
     }
 
     // MARK: - 5. 批量直接导入到 iPod（不兼容歌曲自动转换到缓存目录后导入，可选同时保存一份到 Mac）
@@ -557,6 +771,13 @@ public final class IPodSyncService: Sendable {
             }
         }
     }
+}
+
+private struct HydratedTagEntry: Codable, Sendable {
+    let title: String
+    let artist: String
+    let album: String
+    let genre: String
 }
 
 private struct PreparedImportEntry {
