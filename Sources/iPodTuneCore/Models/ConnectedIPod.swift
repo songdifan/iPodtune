@@ -34,6 +34,23 @@ public struct USBIPodPresence: Codable, Hashable, Sendable {
         self.sysInfoXmlPath = sysInfoXmlPath
     }
 
+    /// 是否属于传统 USB 大容量存储架构 iPod（支持 libgpod + 免磁盘模式静默挂载，不含 iOS iPod touch）
+    public static func isClassicMassStoragePID(_ pid: Int) -> Bool {
+        (0x1201...0x1267).contains(pid) || (0x1300...0x1303).contains(pid)
+    }
+
+    public var supportsMassStorageSync: Bool {
+        Self.isClassicMassStoragePID(usbProductId)
+    }
+
+    /// 跨挂载态稳定识别同一台物理 iPod 的唯一标识键
+    public var uniqueDeviceKey: String {
+        if !firewireGuid.isEmpty { return firewireGuid.uppercased() }
+        if !usbSerial.isEmpty { return usbSerial.uppercased() }
+        if !serialNumber.isEmpty { return serialNumber.uppercased() }
+        return "pid-\(usbProductId)"
+    }
+
     /// 根据 USB Product ID 与固件信息精确映射到 IPodCatalog 机型 ID
     public var matchedDeviceID: String {
         Self.deviceID(forUSBProductId: usbProductId)
@@ -212,6 +229,8 @@ public struct ConnectedIPodState: Identifiable, Hashable, Sendable {
     public let totalCapacityBytes: Int64
     public let availableCapacityBytes: Int64
     public let canWriteDatabase: Bool
+    public let isSilentMount: Bool
+    public let isManuallyDisconnected: Bool
     public let tracks: [IPodLibraryTrack]
 
     public init(
@@ -228,6 +247,8 @@ public struct ConnectedIPodState: Identifiable, Hashable, Sendable {
         totalCapacityBytes: Int64 = 0,
         availableCapacityBytes: Int64 = 0,
         canWriteDatabase: Bool = true,
+        isSilentMount: Bool = false,
+        isManuallyDisconnected: Bool = false,
         tracks: [IPodLibraryTrack] = []
     ) {
         self.id = id
@@ -243,10 +264,19 @@ public struct ConnectedIPodState: Identifiable, Hashable, Sendable {
         self.totalCapacityBytes = totalCapacityBytes
         self.availableCapacityBytes = availableCapacityBytes
         self.canWriteDatabase = canWriteDatabase
+        self.isSilentMount = isSilentMount
+        self.isManuallyDisconnected = isManuallyDisconnected
         self.tracks = tracks
     }
 
     public var isMounted: Bool { mountURL != nil }
+
+    public var uniqueDeviceKey: String {
+        if !firewireGuid.isEmpty { return firewireGuid.uppercased() }
+        if !serialNumber.isEmpty { return serialNumber.uppercased() }
+        if let pid = usbProductId { return "pid-\(pid)" }
+        return id
+    }
 
     public var usedCapacityBytes: Int64 {
         max(0, totalCapacityBytes - availableCapacityBytes)

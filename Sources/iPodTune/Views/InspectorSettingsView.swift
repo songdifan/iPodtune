@@ -139,6 +139,7 @@ struct InspectorSettingsView: View {
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(Color.secondary)
 
+                    Toggle("插入 iPod 时阻止自动弹出访达管理页", isOn: $viewModel.config.suppressFinderAutoPopup)
                     Toggle("原生兼容歌曲直通复制（免二次压缩）", isOn: $viewModel.config.copyCompatibleDirectly)
                     Toggle("导入 iPod 时同时保存一份到 Mac", isOn: $viewModel.config.alsoSaveCopyToMac)
                     Toggle("保留原专辑文件夹层级", isOn: $viewModel.config.preserveFolderStructure)

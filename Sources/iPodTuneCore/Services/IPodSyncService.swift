@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import AVFoundation
 
 public enum IPodSyncError: LocalizedError, Sendable {
@@ -24,9 +25,14 @@ public enum IPodSyncError: LocalizedError, Sendable {
 /// iPod 真机识别、曲库与封面解析、以及直接导入（含不兼容格式自动转码与可选保存到 Mac）服务
 public final class IPodSyncService: Sendable {
     private let locator: ToolLocator
+    public let diskArbitration: IPodDiskArbitrationManager
 
-    public init(locator: ToolLocator = ToolLocator()) {
+    public init(
+        locator: ToolLocator = ToolLocator(),
+        diskArbitration: IPodDiskArbitrationManager = .shared
+    ) {
         self.locator = locator
+        self.diskArbitration = diskArbitration
     }
 
     // MARK: - 1. 探测 USB 在线的 iPod
@@ -39,7 +45,7 @@ public final class IPodSyncService: Sendable {
         return (try? JSONDecoder().decode([USBIPodPresence].self, from: data)) ?? []
     }
 
-    // MARK: - 2. 尝试通过 USB Reset 唤醒并挂载磁盘
+    // MARK: - 2. 尝试通过 USB Reset / DiskArbitration 唤醒并无感静默挂载
 
     public func remountUSBDevice(productId: Int?) async -> Bool {
         guard let helper = locator.gpodHelperURL else { return false }
@@ -50,19 +56,57 @@ public final class IPodSyncService: Sendable {
         return (try? await runProcess(executableURL: helper, arguments: args)) != nil
     }
 
-    // MARK: - 3. 扫描所有已接入的 iPod（合并 /Volumes 挂载卷与 USB 探测结果）
-
-    public func scanConnectedIPods(cacheDirectory: URL) async -> [ConnectedIPodState] {
+    /// 清除手动断开标记并立即以「免磁盘模式」无感唤醒并静默挂载指定 iPod
+    public func reconnectIPod(_ connected: ConnectedIPodState) async {
         let usbDevices = await probeUSBIPods()
-        let mountedRoots = Self.findMountedIPodVolumes()
+        await diskArbitration.ensureMounted(
+            usbDevices: usbDevices,
+            helperURL: locator.gpodHelperURL,
+            forceReconnectKey: connected.uniqueDeviceKey
+        )
+    }
+
+    /// 安全断开已连接的 iPod（卸载并弹出，使 iPod 屏幕退出同步状态，暂停自动重连直至拔插或点击重连）
+    public func disconnectIPod(_ connected: ConnectedIPodState) async throws {
+        try await diskArbitration.disconnectIPod(
+            mountURL: connected.mountURL,
+            deviceKey: connected.uniqueDeviceKey
+        )
+    }
+
+    // MARK: - 3. 扫描所有已接入的 iPod（合并隐藏/可见挂载卷与 USB 探测结果，自动无感唤醒未挂载设备）
+
+    public func scanConnectedIPods(
+        cacheDirectory: URL,
+        autoWakeUnmounted: Bool = true
+    ) async -> [ConnectedIPodState] {
+        let usbDevices = await probeUSBIPods()
+        diskArbitration.pruneRemovedUSBDevices(activeKeys: Set(usbDevices.map(\.uniqueDeviceKey)))
+
+        var mountedRoots = Self.findMountedIPodVolumes()
+
+        // 若检测到在线传统 USB iPod 尚未挂载且未被用户手动断开，自动无感唤醒并以 nobrowse 静默挂载
+        if autoWakeUnmounted {
+            let unmountedClassic = usbDevices.filter { usb in
+                usb.supportsMassStorageSync && !diskArbitration.isManuallyDisconnected(key: usb.uniqueDeviceKey)
+            }
+            if unmountedClassic.count > mountedRoots.count {
+                await diskArbitration.ensureMounted(
+                    usbDevices: usbDevices,
+                    helperURL: locator.gpodHelperURL
+                )
+                mountedRoots = Self.findMountedIPodVolumes()
+            }
+        }
 
         var results: [ConnectedIPodState] = []
         var matchedUSBIndices = Set<Int>()
 
         for volURL in mountedRoots {
-            // 优先匹配 USB 列表中的首台未绑定设备（通常同时只插一台 iPod）
+            // 优先匹配 USB 列表中的首台未绑定传统 iPod（通常同时只插一台 iPod）
             var matchedUSB: USBIPodPresence? = nil
-            if let idx = usbDevices.indices.first(where: { !matchedUSBIndices.contains($0) }) {
+            if let idx = usbDevices.indices.first(where: { !matchedUSBIndices.contains($0) && usbDevices[$0].supportsMassStorageSync })
+                ?? usbDevices.indices.first(where: { !matchedUSBIndices.contains($0) }) {
                 matchedUSB = usbDevices[idx]
                 matchedUSBIndices.insert(idx)
             }
@@ -75,10 +119,11 @@ public final class IPodSyncService: Sendable {
             }
         }
 
-        // 对于 USB 已接入但磁盘卷未挂载的 iPod（例如尚未开启「启用磁盘用途」的 iPod nano 5G）
+        // 对于 USB 已接入但磁盘卷未挂载的 iPod（例如用户手动断开或正在等待唤醒）
         for (idx, usb) in usbDevices.enumerated() where !matchedUSBIndices.contains(idx) {
             let device = usb.matchedDevice
             let idStr = usb.firewireGuid.isEmpty ? "usb-\(usb.usbProductId)" : "usb-\(usb.firewireGuid)"
+            let manuallyDisconnected = diskArbitration.isManuallyDisconnected(key: usb.uniqueDeviceKey)
             results.append(
                 ConnectedIPodState(
                     id: idStr,
@@ -94,6 +139,8 @@ public final class IPodSyncService: Sendable {
                     totalCapacityBytes: 0,
                     availableCapacityBytes: 0,
                     canWriteDatabase: false,
+                    isSilentMount: false,
+                    isManuallyDisconnected: manuallyDisconnected,
                     tracks: []
                 )
             )
@@ -180,6 +227,8 @@ public final class IPodSyncService: Sendable {
             totalCapacityBytes: totalBytes,
             availableCapacityBytes: availBytes,
             canWriteDatabase: payload.device.canWriteDatabase,
+            isSilentMount: Self.isVolumeSilentNoBrowse(mountURL),
+            isManuallyDisconnected: false,
             tracks: tracks
         )
     }
@@ -587,22 +636,53 @@ public final class IPodSyncService: Sendable {
 
     // MARK: - Helpers
 
+    /// 通过内核 statfs 判断挂载卷是否带有 MNT_DONTBROWSE (`nobrowse` 免磁盘模式静默挂载) 标志
+    public static func isVolumeSilentNoBrowse(_ url: URL) -> Bool {
+        var st = statfs()
+        guard statfs(url.path, &st) == 0 else { return false }
+        return (st.f_flags & UInt32(MNT_DONTBROWSE)) != 0
+    }
+
     public static func findMountedIPodVolumes() -> [URL] {
         let fm = FileManager.default
-        let volumesRoot = URL(fileURLWithPath: "/Volumes", isDirectory: true)
-        guard let entries = try? fm.contentsOfDirectory(
-            at: volumesRoot,
-            includingPropertiesForKeys: [.isDirectoryKey],
-            options: [.skipsHiddenFiles]
-        ) else {
-            return []
+        var candidatesByPath: [String: URL] = [:]
+
+        // 1. 系统挂载卷列表（空 options 包含所有 nobrowse 隐藏卷）
+        if let mounted = fm.mountedVolumeURLs(includingResourceValuesForKeys: [.isDirectoryKey], options: []) {
+            for vol in mounted {
+                let std = vol.standardizedFileURL
+                if std.path.hasPrefix("/Volumes/") {
+                    candidatesByPath[std.path] = std
+                }
+            }
         }
 
-        return entries.filter { vol in
-            var isDir: ObjCBool = false
-            let controlPath = vol.appendingPathComponent("iPod_Control").path
-            return fm.fileExists(atPath: controlPath, isDirectory: &isDir) && isDir.boolValue
+        // 2. 直接遍历 /Volumes（不跳过隐藏属性目录，仅排除 "." 开头）
+        let volumesRoot = URL(fileURLWithPath: "/Volumes", isDirectory: true)
+        if let entries = try? fm.contentsOfDirectory(
+            at: volumesRoot,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: []
+        ) {
+            for vol in entries where !vol.lastPathComponent.hasPrefix(".") {
+                let std = vol.standardizedFileURL
+                candidatesByPath[std.path] = std
+            }
         }
+
+        // 3. 合并 DiskArbitration 已追踪的静默挂载卷
+        for vol in IPodDiskArbitrationManager.shared.currentMountedIPodURLs() {
+            let std = vol.standardizedFileURL
+            candidatesByPath[std.path] = std
+        }
+
+        return candidatesByPath.values
+            .sorted { $0.path < $1.path }
+            .filter { vol in
+                var isDir: ObjCBool = false
+                let controlPath = vol.appendingPathComponent("iPod_Control").path
+                return fm.fileExists(atPath: controlPath, isDirectory: &isDir) && isDir.boolValue
+            }
     }
 
     private static func saveCopyToMac(audioURL: URL, relativeSubpath: String?, config: ConversionConfig) -> Bool {

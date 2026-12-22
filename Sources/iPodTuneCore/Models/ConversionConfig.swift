@@ -50,6 +50,7 @@ public struct ConversionConfig: Equatable, Codable, Sendable {
     public var preserveFolderStructure: Bool
     public var importToAppleMusic: Bool
     public var alsoSaveCopyToMac: Bool
+    public var suppressFinderAutoPopup: Bool
     public var outputDirectory: URL
     public var cacheDirectory: URL
     public var maxConcurrentJobs: Int
@@ -76,6 +77,7 @@ public struct ConversionConfig: Equatable, Codable, Sendable {
         preserveFolderStructure: Bool = true,
         importToAppleMusic: Bool = false,
         alsoSaveCopyToMac: Bool = false,
+        suppressFinderAutoPopup: Bool = true,
         outputDirectory: URL = ConversionConfig.defaultOutputDirectory,
         cacheDirectory: URL = ConversionConfig.defaultCacheDirectory,
         maxConcurrentJobs: Int = max(2, min(4, ProcessInfo.processInfo.activeProcessorCount))
@@ -89,6 +91,7 @@ public struct ConversionConfig: Equatable, Codable, Sendable {
         self.preserveFolderStructure = preserveFolderStructure
         self.importToAppleMusic = importToAppleMusic
         self.alsoSaveCopyToMac = alsoSaveCopyToMac
+        self.suppressFinderAutoPopup = suppressFinderAutoPopup
         self.outputDirectory = outputDirectory
         self.cacheDirectory = cacheDirectory
         self.maxConcurrentJobs = maxConcurrentJobs
@@ -102,6 +105,7 @@ public struct ConversionConfig: Equatable, Codable, Sendable {
         static let alsoSaveCopyToMac = "iPodTune.alsoSaveCopyToMac"
         static let preserveFolder = "iPodTune.preserveFolderStructure"
         static let copyCompatible = "iPodTune.copyCompatibleDirectly"
+        static let suppressFinderPopup = "iPodTune.suppressFinderAutoPopup"
     }
 
     public static func loadSaved(defaults: UserDefaults = .standard) -> ConversionConfig {
@@ -121,6 +125,9 @@ public struct ConversionConfig: Equatable, Codable, Sendable {
         if defaults.object(forKey: PrefKeys.copyCompatible) != nil {
             cfg.copyCompatibleDirectly = defaults.bool(forKey: PrefKeys.copyCompatible)
         }
+        if defaults.object(forKey: PrefKeys.suppressFinderPopup) != nil {
+            cfg.suppressFinderAutoPopup = defaults.bool(forKey: PrefKeys.suppressFinderPopup)
+        }
         return cfg
     }
 
@@ -130,6 +137,7 @@ public struct ConversionConfig: Equatable, Codable, Sendable {
         defaults.set(alsoSaveCopyToMac, forKey: PrefKeys.alsoSaveCopyToMac)
         defaults.set(preserveFolderStructure, forKey: PrefKeys.preserveFolder)
         defaults.set(copyCompatibleDirectly, forKey: PrefKeys.copyCompatible)
+        defaults.set(suppressFinderAutoPopup, forKey: PrefKeys.suppressFinderPopup)
     }
 
     // MARK: - 缓存目录统计与清理

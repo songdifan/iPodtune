@@ -119,14 +119,21 @@ struct ConnectedDeviceView: View {
                     Text(connected.recognizedDevice.name)
                         .font(.system(size: 16, weight: .semibold))
                     if connected.isMounted {
-                        Label("已挂载", systemImage: "checkmark.circle.fill")
+                        Label("直连就绪 · 免磁盘模式", systemImage: "bolt.horizontal.circle.fill")
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(Color.green)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2)
                             .background(Color.green.opacity(0.12), in: Capsule())
+                    } else if connected.isManuallyDisconnected {
+                        Label("已安全断开", systemImage: "checkmark.shield.fill")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Color.secondary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color.secondary.opacity(0.14), in: Capsule())
                     } else {
-                        Label("USB 已识别 · 磁盘未挂载", systemImage: "cable.connector")
+                        Label("USB 已识别 · 待唤醒", systemImage: "cable.connector")
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(Color.orange)
                             .padding(.horizontal, 7)
@@ -200,7 +207,7 @@ struct ConnectedDeviceView: View {
                         Button {
                             viewModel.ejectActiveDevice()
                         } label: {
-                            Label("安全推出", systemImage: "eject.fill")
+                            Label("安全断开", systemImage: "eject.fill")
                                 .font(.system(size: 11.5))
                         }
                         .buttonStyle(.bordered)
@@ -214,7 +221,7 @@ struct ConnectedDeviceView: View {
         .background(.bar)
     }
 
-    // MARK: - 状态分支 A：USB 已识别但磁盘未挂载
+    // MARK: - 状态分支 A：USB 已识别但尚未连接（自动唤醒中 / 已安全断开 / 手动一键无感连接）
 
     private func unmountedGuideView(_ connected: ConnectedIPodState) -> some View {
         ScrollView {
@@ -230,49 +237,64 @@ struct ConnectedDeviceView: View {
                         .foregroundStyle(Color.secondary)
                 }
 
-                VStack(alignment: .leading, spacing: 8) {
-                    Label("为什么当前看不到设备内的歌曲？", systemImage: "info.circle.fill")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
-
-                    Text("macOS 默认会在未开启「启用磁盘用途」时自动卸载 iPod 磁盘卷。只需在访达开启一次，之后每次插入即可直接读取全部歌曲与封面、在 Mac 点击播放并直接导入歌曲：")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Color.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("1. 打开「访达 (Finder)」，在左侧边栏点击您的 iPod。")
-                        Text("2. 在「通用」页面勾选「启用磁盘用途 (Enable disk use)」，点击右下角「应用」。")
-                        Text("3. 挂载完成后本页面会自动刷新，立即显示设备内全部歌曲与专辑封面！")
+                if viewModel.isScanningDevices || viewModel.isRemountingDevice {
+                    VStack(spacing: 10) {
+                        ProgressView()
+                            .controlSize(.regular)
+                        Text("正在免磁盘模式无感连接您的 \(connected.recognizedDevice.name)…")
+                            .font(.system(size: 13, weight: .medium))
+                        Text("无需在访达启用磁盘用途，系统将在后台静默建立安全连接并读取曲库。")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Color.secondary)
                     }
-                    .font(.system(size: 12))
-                    .padding(.top, 2)
-                }
-                .padding(14)
-                .frame(maxWidth: 500, alignment: .leading)
-                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
+                    .padding(18)
+                    .frame(maxWidth: 460)
+                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
+                } else if connected.isManuallyDisconnected {
+                    VStack(spacing: 10) {
+                        Label("已安全断开连接，现在可直接拔下 USB 数据线", systemImage: "checkmark.circle.fill")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(Color.green)
+                        Text("若需继续传歌或管理曲库，无需重新插拔，直接点击下方按钮即可重新无感连接。")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Color.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(16)
+                    .frame(maxWidth: 480)
+                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
 
-                HStack(spacing: 12) {
                     Button {
                         viewModel.remountActiveDevice()
                     } label: {
-                        if viewModel.isRemountingDevice {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Label("尝试唤醒并挂载磁盘", systemImage: "arrow.triangle.2.circlepath")
-                        }
+                        Label("重新无感连接", systemImage: "bolt.horizontal.circle.fill")
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
-                    .disabled(viewModel.isRemountingDevice)
+                } else {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("免磁盘模式无感直连", systemImage: "bolt.horizontal.circle.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Color.accentColor)
+
+                        Text("无需在访达开启「启用磁盘用途」，也不会在桌面弹出磁盘图标。点击下方按钮即可立即在后台唤醒并读取设备内全部歌曲与封面。")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Color.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(14)
+                    .frame(maxWidth: 480, alignment: .leading)
+                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
 
                     Button {
-                        viewModel.openFinderForDiskUseSetup()
+                        viewModel.remountActiveDevice()
                     } label: {
-                        Label("打开访达设置磁盘用途", systemImage: "macwindow")
+                        Label("一键无感连接（免开启磁盘模式）", systemImage: "bolt.horizontal.circle.fill")
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.borderedProminent)
                     .controlSize(.large)
                 }
             }

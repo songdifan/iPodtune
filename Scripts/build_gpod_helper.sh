@@ -103,6 +103,7 @@ clang -O2 \
   -Wno-deprecated-declarations \
   "$ROOT_DIR/Tools/ipodtune-gpod.c" "$WORK_DIR/libgpod.a" \
   $LIBS_DEPS \
+  -framework IOKit -framework CoreFoundation \
   -o "$OUT_BIN"
 
 chmod +x "$OUT_BIN"

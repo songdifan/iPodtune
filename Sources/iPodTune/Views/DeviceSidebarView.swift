@@ -67,13 +67,17 @@ struct DeviceSidebarView: View {
                         } label: {
                             HStack(spacing: 8) {
                                 Circle()
-                                    .fill(ipod.isMounted ? Color.green : Color.orange)
+                                    .fill(ipod.isMounted ? Color.green : (ipod.isManuallyDisconnected ? Color.secondary : Color.orange))
                                     .frame(width: 8, height: 8)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(ipod.recognizedDevice.name)
                                         .font(.system(size: 12, weight: .semibold))
                                         .lineLimit(1)
-                                    Text(ipod.isMounted ? "\(ipod.volumeName) · \(ipod.tracks.count) 首歌曲" : "USB 已识别 · 磁盘未挂载")
+                                    Text(
+                                        ipod.isMounted
+                                            ? "免磁盘模式直连 · \(ipod.tracks.count) 首歌曲"
+                                            : (ipod.isManuallyDisconnected ? "已安全断开 · 可随时拔线" : "正在连接 / 待唤醒")
+                                    )
                                         .font(.system(size: 10))
                                         .foregroundStyle(Color.secondary)
                                         .lineLimit(1)

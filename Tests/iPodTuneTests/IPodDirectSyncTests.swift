@@ -41,6 +41,36 @@ final class IPodDirectSyncTests: XCTestCase {
         XCTAssertTrue(usb.matchedDevice.supportsArtwork)
     }
 
+    func testClassicMassStoragePIDClassification() {
+        // 传统 USB 大容量存储架构 iPod 应支持免磁盘模式静默直连
+        XCTAssertTrue(USBIPodPresence.isClassicMassStoragePID(0x1265)) // iPod nano 5G
+        XCTAssertTrue(USBIPodPresence.isClassicMassStoragePID(0x1261)) // iPod classic 6G/7G
+        XCTAssertTrue(USBIPodPresence.isClassicMassStoragePID(0x1209)) // iPod 5G Video
+        XCTAssertTrue(USBIPodPresence.isClassicMassStoragePID(0x1303)) // iPod shuffle 4G
+
+        // iOS 架构 iPod touch 不应走 USB 大容量存储静默挂载路径
+        XCTAssertFalse(USBIPodPresence.isClassicMassStoragePID(0x1291)) // iPod touch 1G
+        XCTAssertFalse(USBIPodPresence.isClassicMassStoragePID(0x12AA)) // iPod touch 5G/6G
+        XCTAssertFalse(USBIPodPresence.isClassicMassStoragePID(0x12AB)) // iPod touch 7G
+    }
+
+    func testManualDisconnectStateLifecycle() {
+        let mgr = IPodDiskArbitrationManager()
+        let key = "000A27002060BC9E"
+        XCTAssertFalse(mgr.isManuallyDisconnected(key: key))
+
+        mgr.markManuallyDisconnected(deviceKey: key)
+        XCTAssertTrue(mgr.isManuallyDisconnected(key: key))
+
+        // 设备仍插在 USB 上时保持手动断开状态
+        mgr.pruneRemovedUSBDevices(activeKeys: [key])
+        XCTAssertTrue(mgr.isManuallyDisconnected(key: key))
+
+        // 拔掉 USB 线后自动清除断开标记，下次插入恢复自动无感连接
+        mgr.pruneRemovedUSBDevices(activeKeys: [])
+        XCTAssertFalse(mgr.isManuallyDisconnected(key: key))
+    }
+
     func testEndToEndImportAutoTranscodeArtworkAndSaveMacCopy() async throws {
         let ffmpeg = try XCTUnwrap(locator.ffmpegURL)
         let helper = try XCTUnwrap(locator.gpodHelperURL)

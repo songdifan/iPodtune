@@ -12,15 +12,24 @@
 #include <gdk-pixbuf/gdk-pixbuf.h>
 #include <plist/plist.h>
 #include <libusb-1.0/libusb.h>
+#include <CoreFoundation/CoreFoundation.h>
+#include <IOKit/IOKitLib.h>
+#include <IOKit/IOCFPlugIn.h>
+#include <IOKit/usb/IOUSBLib.h>
 #include <itdb.h>
 #include <itdb_device.h>
 
 #define APPLE_VID 0x05ac
 
-static bool is_apple_ipod_pid(uint16_t pid) {
+static bool is_classic_mass_storage_ipod_pid(uint16_t pid) {
     if (pid >= 0x1201 && pid <= 0x1267) return true;
-    if (pid >= 0x1291 && pid <= 0x12ab) return true;
     if (pid >= 0x1300 && pid <= 0x1303) return true;
+    return false;
+}
+
+static bool is_apple_ipod_pid(uint16_t pid) {
+    if (is_classic_mass_storage_ipod_pid(pid)) return true;
+    if (pid >= 0x1291 && pid <= 0x12ab) return true;
     return false;
 }
 
@@ -277,7 +286,108 @@ static int cmd_usb_probe(void) {
 }
 
 /* ==================== 子命令 2: usb-remount ==================== */
+static bool read_ioreg_int_prop(io_service_t service, CFStringRef key, int *out_val) {
+    CFTypeRef ref = IORegistryEntryCreateCFProperty(service, key, kCFAllocatorDefault, 0);
+    if (!ref) return false;
+    bool ok = false;
+    if (CFGetTypeID(ref) == CFNumberGetTypeID()) {
+        ok = CFNumberGetValue((CFNumberRef)ref, kCFNumberIntType, out_val);
+    }
+    CFRelease(ref);
+    return ok;
+}
+
+static bool try_iokit_reenumerate_class(const char *class_name, int target_pid) {
+    CFMutableDictionaryRef matching = IOServiceMatching(class_name);
+    if (!matching) return false;
+
+    io_iterator_t iter = IO_OBJECT_NULL;
+    kern_return_t kr = IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iter);
+    if (kr != KERN_SUCCESS || iter == IO_OBJECT_NULL) {
+        return false;
+    }
+
+    bool reenumerated = false;
+    io_service_t usb_dev = IO_OBJECT_NULL;
+    while ((usb_dev = IOIteratorNext(iter)) != IO_OBJECT_NULL) {
+        int vid = 0, pid = 0;
+        bool has_vid = read_ioreg_int_prop(usb_dev, CFSTR("idVendor"), &vid);
+        bool has_pid = read_ioreg_int_prop(usb_dev, CFSTR("idProduct"), &pid);
+
+        if (has_vid && has_pid && vid == APPLE_VID && is_classic_mass_storage_ipod_pid((uint16_t)pid)) {
+            if (target_pid <= 0 || pid == target_pid) {
+                IOCFPlugInInterface **plugIn = NULL;
+                SInt32 score = 0;
+                kr = IOCreatePlugInInterfaceForService(
+                    usb_dev,
+                    kIOUSBDeviceUserClientTypeID,
+                    kIOCFPlugInInterfaceID,
+                    &plugIn,
+                    &score
+                );
+                if (kr == KERN_SUCCESS && plugIn != NULL) {
+                    IOUSBDeviceInterface320 **dev320 = NULL;
+                    HRESULT hr = (*plugIn)->QueryInterface(
+                        plugIn,
+                        CFUUIDGetUUIDBytes(kIOUSBDeviceInterfaceID320),
+                        (LPVOID *)&dev320
+                    );
+                    if (hr == S_OK && dev320 != NULL) {
+                        IOReturn openRes = (*dev320)->USBDeviceOpenSeize(dev320);
+                        if (openRes != kIOReturnSuccess) {
+                            openRes = (*dev320)->USBDeviceOpen(dev320);
+                        }
+                        if (openRes == kIOReturnSuccess) {
+                            IOReturn reRes = (*dev320)->USBDeviceReEnumerate(dev320, 0);
+                            (*dev320)->USBDeviceClose(dev320);
+                            if (reRes == kIOReturnSuccess || reRes == kIOReturnNoDevice) {
+                                reenumerated = true;
+                            }
+                        }
+                        (*dev320)->Release(dev320);
+                    } else {
+                        IOUSBDeviceInterface187 **dev187 = NULL;
+                        hr = (*plugIn)->QueryInterface(
+                            plugIn,
+                            CFUUIDGetUUIDBytes(kIOUSBDeviceInterfaceID187),
+                            (LPVOID *)&dev187
+                        );
+                        if (hr == S_OK && dev187 != NULL) {
+                            IOReturn openRes = (*dev187)->USBDeviceOpenSeize(dev187);
+                            if (openRes != kIOReturnSuccess) {
+                                openRes = (*dev187)->USBDeviceOpen(dev187);
+                            }
+                            if (openRes == kIOReturnSuccess) {
+                                IOReturn reRes = (*dev187)->USBDeviceReEnumerate(dev187, 0);
+                                (*dev187)->USBDeviceClose(dev187);
+                                if (reRes == kIOReturnSuccess || reRes == kIOReturnNoDevice) {
+                                    reenumerated = true;
+                                }
+                            }
+                            (*dev187)->Release(dev187);
+                        }
+                    }
+                    IODestroyPlugInInterface(plugIn);
+                }
+            }
+        }
+        IOObjectRelease(usb_dev);
+        if (reenumerated) break;
+    }
+
+    IOObjectRelease(iter);
+    return reenumerated;
+}
+
 static int cmd_usb_remount(int target_pid) {
+    /* 优先使用 macOS 原生 IOKit USBDeviceOpenSeize + USBDeviceReEnumerate 强制内核重新检出块设备 */
+    if (try_iokit_reenumerate_class("IOUSBHostDevice", target_pid) ||
+        try_iokit_reenumerate_class(kIOUSBDeviceClassName, target_pid)) {
+        printf("{\"ok\":true,\"method\":\"iokit-reenumerate\"}\n");
+        return 0;
+    }
+
+    /* 兜底：使用 libusb_reset_device */
     libusb_context *ctx = NULL;
     if (libusb_init(&ctx) != 0) {
         fprintf(stderr, "libusb_init failed\n");
@@ -291,7 +401,7 @@ static int cmd_usb_remount(int target_pid) {
     for (ssize_t i = 0; i < cnt; i++) {
         struct libusb_device_descriptor desc;
         if (libusb_get_device_descriptor(list[i], &desc) != 0) continue;
-        if (desc.idVendor != APPLE_VID || !is_apple_ipod_pid(desc.idProduct)) continue;
+        if (desc.idVendor != APPLE_VID || !is_classic_mass_storage_ipod_pid(desc.idProduct)) continue;
         if (target_pid > 0 && desc.idProduct != (uint16_t)target_pid) continue;
 
         libusb_device_handle *h = NULL;
@@ -308,7 +418,7 @@ static int cmd_usb_remount(int target_pid) {
     if (list) libusb_free_device_list(list, 1);
     libusb_exit(ctx);
 
-    printf("{\"ok\":%s}\n", reset_done ? "true" : "false");
+    printf("{\"ok\":%s,\"method\":\"libusb-reset\"}\n", reset_done ? "true" : "false");
     return reset_done ? 0 : 1;
 }
 

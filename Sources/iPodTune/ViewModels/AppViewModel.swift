@@ -37,6 +37,12 @@ final class AppViewModel {
         didSet {
             config.savePreferences()
             audioPlayer.cacheRootDirectory = config.cacheDirectory
+            if config.suppressFinderAutoPopup != oldValue.suppressFinderAutoPopup {
+                syncService.diskArbitration.applyFinderAutoPopupSuppression(enabled: config.suppressFinderAutoPopup)
+                statusNotice = config.suppressFinderAutoPopup
+                    ? "已开启：插入 iPod 时将阻止系统自动弹出访达管理页"
+                    : "已恢复系统默认访达弹窗行为"
+            }
         }
     }
     var deviceSearchText: String = ""
@@ -86,6 +92,8 @@ final class AppViewModel {
     private var conversionTask: Task<Void, Never>?
     private var deviceImportTask: Task<Void, Never>?
     private var mountObservers: [NSObjectProtocol] = []
+    private var terminationObserver: NSObjectProtocol?
+    private var diskArbRefreshDebounceTask: Task<Void, Never>?
     private var usbPollTimer: Timer?
 
     init(toolLocator: ToolLocator = ToolLocator()) {
@@ -103,6 +111,7 @@ final class AppViewModel {
         }
 
         refreshCacheStats()
+        syncService.diskArbitration.applyFinderAutoPopupSuppression(enabled: saved.suppressFinderAutoPopup)
         startDeviceMonitoring()
         Task {
             await refreshConnectedDevices(autoSelectIfFound: true)
@@ -176,6 +185,28 @@ final class AppViewModel {
     // MARK: - 实时监听已接入 iPod（挂载通知 + USB 轻量轮询）
 
     private func startDeviceMonitoring() {
+        // 启动 DiskArbitration 免磁盘模式静默挂载与防 AMPDevicesAgent 卸载拦截
+        syncService.diskArbitration.start()
+        syncService.diskArbitration.setOnMountStateChanged { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.diskArbRefreshDebounceTask?.cancel()
+                self.diskArbRefreshDebounceTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 350_000_000)
+                    guard let self, !Task.isCancelled, !self.isImportingToDevice else { return }
+                    await self.refreshConnectedDevices(autoSelectIfFound: true)
+                }
+            }
+        }
+
+        terminationObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            self?.syncService.diskArbitration.cleanupSilentMountsOnTermination()
+        }
+
         let nc = NSWorkspace.shared.notificationCenter
         let mountObs = nc.addObserver(forName: NSWorkspace.didMountNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in
@@ -241,14 +272,11 @@ final class AppViewModel {
         isRemountingDevice = true
         deviceErrorMessage = nil
         Task {
-            let ok = await syncService.remountUSBDevice(productId: dev.usbProductId)
-            try? await Task.sleep(nanoseconds: 2_500_000_000)
-            await refreshConnectedDevices(autoSelectIfFound: false)
+            await syncService.reconnectIPod(dev)
+            await refreshConnectedDevices(autoSelectIfFound: true)
             self.isRemountingDevice = false
             if self.activeConnectedIPod?.isMounted != true {
-                self.deviceErrorMessage = ok
-                    ? "已唤醒 USB 设备，但 macOS 仍自动卸载了磁盘卷。请在访达侧边栏点击您的 iPod，勾选「启用磁盘用途」并点应用（仅需设置一次）。"
-                    : "未能唤醒该 USB 设备，请尝试重新插拔 USB 数据线或在访达中启用磁盘用途。"
+                self.deviceErrorMessage = "未能完成免磁盘模式自动唤醒，请尝试重新插拔 USB 数据线后再试。"
             }
         }
     }
@@ -258,19 +286,20 @@ final class AppViewModel {
     }
 
     func ejectActiveDevice() {
-        guard let mountURL = activeConnectedIPod?.mountURL else { return }
+        guard let dev = activeConnectedIPod, dev.isMounted else { return }
         if playbackSource == .deviceLibrary {
             audioPlayer.stop()
         }
-        do {
-            try NSWorkspace.shared.unmountAndEjectDevice(at: mountURL)
-            statusNotice = "已安全推出 \(mountURL.lastPathComponent)"
-            Task {
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-                await refreshConnectedDevices(autoSelectIfFound: false)
+        deviceErrorMessage = nil
+        Task {
+            do {
+                try await syncService.disconnectIPod(dev)
+                self.statusNotice = "已安全断开 \(dev.recognizedDevice.name)，现在可直接拔下 USB 数据线"
+                try? await Task.sleep(nanoseconds: 600_000_000)
+                await self.refreshConnectedDevices(autoSelectIfFound: false)
+            } catch {
+                self.deviceErrorMessage = "安全断开设备失败：\(error.localizedDescription)"
             }
-        } catch {
-            deviceErrorMessage = "推出设备失败：\(error.localizedDescription)"
         }
     }
 
