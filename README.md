@@ -11,7 +11,7 @@
   - 导入歌曲时，若当前所选 iPod 支持彩屏显示，队列图标直接展示高清专辑封面；
   - 彩屏机型自动将封面优化为 ≤ 500×500（iPod photo）或 ≤ 600×600 Baseline JPEG；
   - 无屏/单色屏古老机型默认剥离封面以节省宝贵空间。
-- **Apple 原生高品质编码**：优先调用 macOS AudioToolbox AAC 编码器（`aac_at`），支持 ALAC、AAC、MP3（ID3v2.3）、AIFF、WAV，支持原生兼容歌曲零损耗直通复制及一键导入 Apple Music。
+- **Apple 原生高品质编码**：优先调用 macOS AudioToolbox AAC 编码器（`aac_at`），支持 ALAC、AAC、MP3（ID3v2.3）、AIFF、WAV，支持原生兼容歌曲零损耗直通复制及一键导入 iPod。
 
 ## 环境要求
 
