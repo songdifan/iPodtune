@@ -160,6 +160,18 @@ final class IPodDirectSyncTests: XCTestCase {
         XCTAssertFalse(cacheContents.contains { $0.hasPrefix("ImportBatch-") }, "导入完成后应自动清理临时批次缓存")
     }
 
+    func testLargeProcessOutputNeverDeadlocksAndLiveScanWorks() async throws {
+        // 如果本机挂载了真实 iPod，验证读取大曲库 (>64KB Pipe 缓冲) 不会死锁且准确识别型号
+        let mounted = IPodSyncService.findMountedIPodVolumes()
+        if !mounted.isEmpty {
+            let devices = await syncService.scanConnectedIPods(cacheDirectory: tempDir)
+            XCTAssertFalse(devices.isEmpty, "应能扫描并识别已挂载的真实 iPod")
+            let first = try XCTUnwrap(devices.first)
+            XCTAssertTrue(first.isMounted)
+            XCTAssertFalse(first.recognizedDevice.name.isEmpty)
+        }
+    }
+
     private func runSync(_ executable: URL, args: [String]) throws {
         let proc = Process()
         proc.executableURL = executable

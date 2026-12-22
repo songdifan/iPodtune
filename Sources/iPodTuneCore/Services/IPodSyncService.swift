@@ -459,31 +459,51 @@ public final class IPodSyncService: Sendable {
 
     private func runProcess(executableURL: URL, arguments: [String]) async throws -> Data {
         try await withCheckedThrowingContinuation { continuation in
-            let process = Process()
-            process.executableURL = executableURL
-            process.arguments = arguments
+            DispatchQueue.global(qos: .userInitiated).async {
+                let process = Process()
+                process.executableURL = executableURL
+                process.arguments = arguments
 
-            let stdout = Pipe()
-            let stderr = Pipe()
-            process.standardOutput = stdout
-            process.standardError = stderr
+                let stdout = Pipe()
+                let stderr = Pipe()
+                process.standardOutput = stdout
+                process.standardError = stderr
 
-            process.terminationHandler = { proc in
-                let outData = stdout.fileHandleForReading.readDataToEndOfFile()
-                if proc.terminationStatus == 0 {
-                    continuation.resume(returning: outData)
+                do {
+                    try process.run()
+                } catch {
+                    continuation.resume(throwing: IPodSyncError.helperFailed(error.localizedDescription))
+                    return
+                }
+
+                // 必须并发排空 stdout/stderr，避免输出超过 macOS 64KB Pipe 缓冲区导致子进程死锁
+                let outBox = LockedDataBox()
+                let errBox = LockedDataBox()
+                let ioGroup = DispatchGroup()
+
+                ioGroup.enter()
+                DispatchQueue.global(qos: .userInitiated).async {
+                    outBox.set(stdout.fileHandleForReading.readDataToEndOfFile())
+                    ioGroup.leave()
+                }
+
+                ioGroup.enter()
+                DispatchQueue.global(qos: .userInitiated).async {
+                    errBox.set(stderr.fileHandleForReading.readDataToEndOfFile())
+                    ioGroup.leave()
+                }
+
+                ioGroup.wait()
+                process.waitUntilExit()
+
+                if process.terminationStatus == 0 {
+                    continuation.resume(returning: outBox.get())
                 } else {
-                    let errData = stderr.fileHandleForReading.readDataToEndOfFile()
-                    let errStr = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                        ?? "退出码 \(proc.terminationStatus)"
+                    let errStr = String(data: errBox.get(), encoding: .utf8)?
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                        ?? "退出码 \(process.terminationStatus)"
                     continuation.resume(throwing: IPodSyncError.helperFailed(errStr))
                 }
-            }
-
-            do {
-                try process.run()
-            } catch {
-                continuation.resume(throwing: IPodSyncError.helperFailed(error.localizedDescription))
             }
         }
     }
@@ -592,6 +612,13 @@ private struct GpodTrackDTO: Decodable {
     let year: Int
     let audioPath: String
     let artworkPath: String
+}
+
+private final class LockedDataBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var data = Data()
+    func set(_ newData: Data) { lock.lock(); data = newData; lock.unlock() }
+    func get() -> Data { lock.lock(); defer { lock.unlock() }; return data }
 }
 
 private final class ImportProgressAccumulator: @unchecked Sendable {

@@ -357,7 +357,8 @@ struct ConnectedDeviceView: View {
                                 isPlaying: viewModel.audioPlayer.currentTrackID == track.id && viewModel.audioPlayer.isPlaying,
                                 isLoading: viewModel.audioPlayer.currentTrackID == track.id && viewModel.audioPlayer.isLoading,
                                 onTogglePlay: { viewModel.togglePlayback(for: track) },
-                                onReveal: { viewModel.revealDeviceTrackInFinder(track) }
+                                onReveal: { viewModel.revealDeviceTrackInFinder(track) },
+                                loadFallbackArtwork: { await viewModel.loadEmbeddedArtworkIfNeeded(for: track) }
                             )
                         }
                     }
@@ -438,14 +439,18 @@ private struct DeviceTrackRowView: View {
     let isLoading: Bool
     let onTogglePlay: () -> Void
     let onReveal: () -> Void
+    let loadFallbackArtwork: () async -> URL?
 
     @State private var isHovering = false
+    @State private var fallbackArtworkURL: URL?
 
     var body: some View {
+        let displayedArtworkURL = track.artworkURL ?? fallbackArtworkURL
+
         HStack(spacing: 12) {
             Button(action: onTogglePlay) {
                 ZStack {
-                    DeviceTrackCoverThumb(artworkURL: track.artworkURL, showArtwork: showArtwork)
+                    DeviceTrackCoverThumb(artworkURL: displayedArtworkURL, showArtwork: showArtwork)
                     if isLoading {
                         RoundedRectangle(cornerRadius: 7)
                             .fill(Color.black.opacity(0.45))
@@ -523,6 +528,10 @@ private struct DeviceTrackRowView: View {
                     lineWidth: isCurrentTrack ? 1.2 : 1
                 )
         )
+        .task(id: track.id) {
+            guard showArtwork, track.artworkURL == nil, fallbackArtworkURL == nil else { return }
+            fallbackArtworkURL = await loadFallbackArtwork()
+        }
     }
 }
 

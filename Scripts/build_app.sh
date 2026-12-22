@@ -69,6 +69,8 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'
     <true/>
     <key>NSAppleEventsUsageDescription</key>
     <string>iPodTune 需要控制「音乐」App，以便将转换完成的歌曲一键导入您的音乐资料库。</string>
+    <key>NSRemovableVolumesUsageDescription</key>
+    <string>iPodTune 需要访问外置磁盘卷以识别您的 iPod、读取设备内歌曲封面并直接传输音乐。</string>
 </dict>
 </plist>
 PLIST
@@ -77,3 +79,12 @@ PLIST
 codesign --force --deep --sign - "$APP_BUNDLE" >/dev/null 2>&1 || true
 
 echo "✔ 已成功生成: $APP_BUNDLE"
+
+# 若 /Applications/iPodTune.app 已存在且可写，自动同步更新，确保从程序坞或应用程序启动的是最新版
+if [[ -d "/Applications/$APP_NAME.app" && -w "/Applications" ]]; then
+  echo "▶ 正在同步更新 /Applications/$APP_NAME.app ..."
+  rm -rf "/Applications/$APP_NAME.app"
+  cp -R "$APP_BUNDLE" "/Applications/$APP_NAME.app"
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "/Applications/$APP_NAME.app" >/dev/null 2>&1 || true
+  echo "✔ 已同步更新: /Applications/$APP_NAME.app"
+fi

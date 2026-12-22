@@ -71,6 +71,11 @@ final class AppViewModel {
     // 播放器来源追踪
     var playbackSource: PlaybackSourceKind = .localQueue
 
+    // 设备内嵌封面兜底缓存状态
+    private var missingEmbeddedArtworkKeys = Set<String>()
+    private var activeArtworkExtractions: Int = 0
+    private var embeddedArtworkCache: [String: URL] = [:]
+
     // 工具环境与服务
     let toolLocator: ToolLocator
     let audioPlayer: AudioPlayerService
@@ -764,6 +769,53 @@ final class AppViewModel {
     func revealDeviceTrackInFinder(_ track: IPodLibraryTrack) {
         if let url = track.audioURL {
             NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
+    }
+
+    /// 当设备内歌曲在 ArtworkDB 中无封面时，按需异步从音频文件内嵌标签提取并缓存封面缩略图
+    func loadEmbeddedArtworkIfNeeded(for track: IPodLibraryTrack) async -> URL? {
+        if let existing = track.artworkURL, FileManager.default.fileExists(atPath: existing.path) {
+            return existing
+        }
+        guard let audioURL = track.audioURL else { return nil }
+
+        let key = track.dbid.isEmpty ? "\(track.trackID)" : track.dbid
+        if let cached = embeddedArtworkCache[key], FileManager.default.fileExists(atPath: cached.path) {
+            return cached
+        }
+        if missingEmbeddedArtworkKeys.contains(key) {
+            return nil
+        }
+
+        let artDir = config.cacheDirectory.appendingPathComponent("DeviceArtwork", isDirectory: true)
+        let targetURL = artDir.appendingPathComponent("embedded_\(key).jpg")
+        if FileManager.default.fileExists(atPath: targetURL.path) {
+            embeddedArtworkCache[key] = targetURL
+            return targetURL
+        }
+
+        // 限制并发提取数，防止列表快速滚动时同时启动过多 ffmpeg
+        while activeArtworkExtractions >= 3 {
+            try? await Task.sleep(nanoseconds: 80_000_000)
+            if Task.isCancelled { return nil }
+        }
+        activeArtworkExtractions += 1
+        defer { activeArtworkExtractions = max(0, activeArtworkExtractions - 1) }
+
+        let probe = self.probeService
+        let data = await probe.extractArtworkThumbnail(url: audioURL, maxDimension: 160)
+        guard let data, !data.isEmpty else {
+            missingEmbeddedArtworkKeys.insert(key)
+            return nil
+        }
+
+        do {
+            try FileManager.default.createDirectory(at: artDir, withIntermediateDirectories: true)
+            try data.write(to: targetURL, options: .atomic)
+            embeddedArtworkCache[key] = targetURL
+            return targetURL
+        } catch {
+            return nil
         }
     }
 }
