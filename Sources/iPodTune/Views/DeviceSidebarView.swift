@@ -62,20 +62,25 @@ struct DeviceSidebarView: View {
                 } else {
                     ForEach(viewModel.connectedIPods) { ipod in
                         let isActive = viewModel.workspaceMode == .connectedDevice && viewModel.activeConnectedIPod?.id == ipod.id
+                        let appearance = IPodAppearanceResolver.resolve(for: ipod)
                         Button {
                             viewModel.selectConnectedIPod(ipod)
                         } label: {
-                            HStack(spacing: 8) {
-                                Circle()
-                                    .fill(ipod.isMounted ? Color.green : (ipod.isManuallyDisconnected ? Color.secondary : Color.orange))
-                                    .frame(width: 8, height: 8)
+                            HStack(spacing: 9) {
+                                ZStack(alignment: .bottomTrailing) {
+                                    ConnectedIPodIconView(connected: ipod, size: 30)
+                                    Circle()
+                                        .fill(ipod.isMounted ? Color.green : (ipod.isManuallyDisconnected ? Color.secondary : Color.orange))
+                                        .frame(width: 8, height: 8)
+                                        .overlay(Circle().strokeBorder(Color(nsColor: .controlBackgroundColor), lineWidth: 1.3))
+                                }
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(ipod.recognizedDevice.name)
                                         .font(.system(size: 12, weight: .semibold))
                                         .lineLimit(1)
                                     Text(
                                         ipod.isMounted
-                                            ? "免磁盘模式直连 · \(ipod.tracks.count) 首歌曲"
+                                            ? "\(appearance.shellColor.map { "\($0.displayName) · " } ?? "")\(ipod.tracks.count) 首歌曲"
                                             : (ipod.isManuallyDisconnected ? "已安全断开 · 可随时拔线" : "正在连接 / 待唤醒")
                                     )
                                         .font(.system(size: 10))
@@ -107,36 +112,110 @@ struct DeviceSidebarView: View {
 
             Divider()
 
-            // 机型分组列表
-            List(selection: Binding(
-                get: { viewModel.workspaceMode == .localConverter ? viewModel.selectedDevice.id : nil },
-                set: { newID in
-                    if let newID, let device = IPodCatalog.allDevices.first(where: { $0.id == newID }) {
-                        viewModel.selectDevice(device, switchToLocalConverter: true)
-                    }
-                }
-            )) {
-                ForEach(viewModel.filteredFamilies, id: \.family) { group in
-                    Section {
-                        ForEach(group.devices) { device in
-                            DeviceRowView(
-                                device: device,
-                                isSelected: viewModel.workspaceMode == .localConverter && device.id == viewModel.selectedDevice.id
-                            )
-                            .tag(device.id)
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                viewModel.selectDevice(device, switchToLocalConverter: true)
-                            }
+            // 机型大类可折叠列表
+            HStack {
+                Text("iPod 机型目录")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color.secondary)
+                Spacer()
+                if viewModel.deviceSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Button(viewModel.areAllFamiliesExpanded ? "全部收起" : "全部展开") {
+                        withAnimation(.snappy(duration: 0.2)) {
+                            viewModel.toggleExpandOrCollapseAllFamilies()
                         }
-                    } header: {
-                        Label(group.family.rawValue, systemImage: group.family.symbolName)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(Color.secondary)
                     }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Color.accentColor)
                 }
             }
-            .listStyle(.sidebar)
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+            .padding(.bottom, 4)
+
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 6) {
+                    ForEach(viewModel.filteredFamilies, id: \.family) { group in
+                        let isExpanded = viewModel.isFamilyExpanded(group.family)
+                        let containsSelected = viewModel.workspaceMode == .localConverter && group.devices.contains(where: { $0.id == viewModel.selectedDevice.id })
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Button {
+                                withAnimation(.snappy(duration: 0.2)) {
+                                    viewModel.toggleFamilyExpansion(group.family)
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(Color.secondary)
+                                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                                        .frame(width: 12)
+
+                                    Image(systemName: group.family.symbolName)
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(containsSelected ? Color.accentColor : Color.secondary)
+
+                                    Text(group.family.rawValue)
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(Color.primary)
+                                        .lineLimit(1)
+
+                                    if containsSelected && !isExpanded {
+                                        Circle()
+                                            .fill(Color.accentColor)
+                                            .frame(width: 6, height: 6)
+                                    }
+
+                                    Spacer(minLength: 4)
+
+                                    Text("\(group.devices.count) 款")
+                                        .font(.system(size: 10, design: .monospaced))
+                                        .foregroundStyle(Color.secondary)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1.5)
+                                        .background(Color.secondary.opacity(0.10), in: Capsule())
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 6)
+                                .contentShape(Rectangle())
+                                .background(
+                                    Color(nsColor: .controlBackgroundColor).opacity(0.55),
+                                    in: RoundedRectangle(cornerRadius: 7)
+                                )
+                            }
+                            .buttonStyle(.plain)
+
+                            if isExpanded {
+                                VStack(spacing: 3) {
+                                    ForEach(group.devices) { device in
+                                        let isSelected = viewModel.workspaceMode == .localConverter && device.id == viewModel.selectedDevice.id
+                                        DeviceRowView(device: device, isSelected: isSelected)
+                                            .padding(.horizontal, 9)
+                                            .padding(.vertical, 6)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .background(
+                                                isSelected ? Color.accentColor.opacity(0.16) : Color.clear,
+                                                in: RoundedRectangle(cornerRadius: 7)
+                                            )
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 7)
+                                                    .strokeBorder(isSelected ? Color.accentColor.opacity(0.45) : Color.clear, lineWidth: 1)
+                                            )
+                                            .contentShape(Rectangle())
+                                            .onTapGesture {
+                                                viewModel.selectDevice(device, switchToLocalConverter: true)
+                                            }
+                                    }
+                                }
+                                .padding(.leading, 8)
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+            }
             .disabled(viewModel.isConverting || viewModel.isImportingToDevice)
 
             Divider()

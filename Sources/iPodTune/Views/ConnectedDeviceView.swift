@@ -107,17 +107,22 @@ struct ConnectedDeviceView: View {
         }
     }
 
-    // MARK: - 顶部实机信息卡
+    // MARK: - 顶部实机信息卡（Mac 原生访达风格 + 分色官方实机图）
 
     private func deviceHeaderCard(_ connected: ConnectedIPodState) -> some View {
-        HStack(spacing: 14) {
-            IPodIllustrationView(device: connected.recognizedDevice, height: 74)
-                .frame(width: 68, height: 80)
+        let appearance = IPodAppearanceResolver.resolve(for: connected)
+
+        return HStack(spacing: 14) {
+            ConnectedIPodIconView(connected: connected, size: 76)
+                .frame(width: 76, height: 78)
 
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 8) {
-                    Text(connected.recognizedDevice.name)
-                        .font(.system(size: 16, weight: .semibold))
+                    Text(connected.volumeName.isEmpty ? connected.recognizedDevice.name : connected.volumeName)
+                        .font(.system(size: 17, weight: .semibold))
+                    if let color = appearance.shellColor {
+                        IPodColorBadgeView(color: color)
+                    }
                     if connected.isMounted {
                         Label("直连就绪 · 免磁盘模式", systemImage: "bolt.horizontal.circle.fill")
                             .font(.system(size: 11, weight: .medium))
@@ -143,14 +148,14 @@ struct ConnectedDeviceView: View {
                 }
 
                 HStack(spacing: 10) {
+                    Text(connected.recognizedDevice.name)
+                        .fontWeight(.medium)
+                        .foregroundStyle(Color.primary.opacity(0.75))
                     if !connected.serialNumber.isEmpty {
                         Text("序列号：\(connected.serialNumber)")
                     }
                     if !connected.firmwareVersion.isEmpty {
                         Text("固件：\(connected.firmwareVersion)")
-                    }
-                    if !connected.volumeFormat.isEmpty {
-                        Text("格式：\(connected.volumeFormat)")
                     }
                     if connected.isMounted {
                         Text("曲目：\(connected.tracks.count) 首")
@@ -226,7 +231,7 @@ struct ConnectedDeviceView: View {
     private func unmountedGuideView(_ connected: ConnectedIPodState) -> some View {
         ScrollView {
             VStack(spacing: 18) {
-                IPodIllustrationView(device: connected.recognizedDevice, height: 152)
+                ConnectedIPodIconView(connected: connected, size: 138)
                     .padding(.top, 18)
 
                 VStack(spacing: 6) {
@@ -337,15 +342,24 @@ struct ConnectedDeviceView: View {
                 Divider()
             }
 
-            // 搜索栏与提示
+            // 分类浏览切换 + 搜索栏 + 排序控制栏
             HStack(spacing: 10) {
+                Picker("", selection: $viewModel.deviceBrowseMode) {
+                    ForEach(DeviceLibraryBrowseMode.allCases) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 210)
+
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass")
                         .foregroundStyle(Color.secondary)
                         .font(.system(size: 12))
-                    TextField("搜索设备内歌曲、歌手或专辑…", text: $viewModel.deviceTrackSearchText)
+                    TextField("搜索歌曲、歌手或专辑…", text: $viewModel.deviceTrackSearchText)
                         .textFieldStyle(.plain)
-                        .font(.system(size: 12.5))
+                        .font(.system(size: 12))
                     if !viewModel.deviceTrackSearchText.isEmpty {
                         Button {
                             viewModel.deviceTrackSearchText = ""
@@ -357,16 +371,35 @@ struct ConnectedDeviceView: View {
                         .buttonStyle(.plain)
                     }
                 }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4.5)
                 .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 7))
-                .frame(maxWidth: 280)
+                .frame(minWidth: 140, maxWidth: 230)
 
-                Spacer()
+                Spacer(minLength: 4)
 
-                Text("支持直接拖入音乐文件或文件夹到此列表导入 iPod")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Color.secondary)
+                HStack(spacing: 4) {
+                    Picker("排序", selection: $viewModel.deviceSortField) {
+                        ForEach(DeviceTrackSortField.allCases) { field in
+                            Text(field.rawValue).tag(field)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 96)
+                    .controlSize(.small)
+
+                    Button {
+                        viewModel.deviceSortAscending.toggle()
+                    } label: {
+                        Image(systemName: viewModel.deviceSortAscending ? "arrow.up" : "arrow.down")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Color.secondary)
+                            .frame(width: 22, height: 22)
+                            .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 5))
+                    }
+                    .buttonStyle(.plain)
+                    .help(viewModel.deviceSortAscending ? "当前升序，点击切换降序" : "当前降序，点击切换升序")
+                }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
@@ -399,23 +432,110 @@ struct ConnectedDeviceView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(24)
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 6) {
-                        ForEach(viewModel.filteredDeviceTracks) { track in
-                            DeviceTrackRowView(
-                                track: track,
-                                showArtwork: connected.recognizedDevice.supportsArtwork,
-                                isCurrentTrack: viewModel.audioPlayer.currentTrackID == track.id,
-                                isPlaying: viewModel.audioPlayer.currentTrackID == track.id && viewModel.audioPlayer.isPlaying,
-                                isLoading: viewModel.audioPlayer.currentTrackID == track.id && viewModel.audioPlayer.isLoading,
-                                onTogglePlay: { viewModel.togglePlayback(for: track) },
-                                onReveal: { viewModel.revealDeviceTrackInFinder(track) },
-                                loadFallbackArtwork: { await viewModel.loadEmbeddedArtworkIfNeeded(for: track) }
-                            )
-                        }
+                switch viewModel.deviceBrowseMode {
+                case .allTracks:
+                    trackListScrollView(
+                        tracks: viewModel.displayedDeviceTracks,
+                        showArtwork: connected.recognizedDevice.supportsArtwork
+                    )
+                case .byArtist:
+                    groupedMasterDetailView(
+                        groups: viewModel.artistGroups,
+                        selectedGroup: viewModel.activeArtistGroup,
+                        isAlbumMode: false,
+                        showArtwork: connected.recognizedDevice.supportsArtwork
+                    ) { picked in
+                        viewModel.selectedArtistGroupID = picked.id
                     }
-                    .padding(12)
+                case .byAlbum:
+                    groupedMasterDetailView(
+                        groups: viewModel.albumGroups,
+                        selectedGroup: viewModel.activeAlbumGroup,
+                        isAlbumMode: true,
+                        showArtwork: connected.recognizedDevice.supportsArtwork
+                    ) { picked in
+                        viewModel.selectedAlbumGroupID = picked.id
+                    }
                 }
+            }
+        }
+    }
+
+    private func trackListScrollView(tracks: [IPodLibraryTrack], showArtwork: Bool) -> some View {
+        ScrollView {
+            LazyVStack(spacing: 6) {
+                ForEach(tracks) { track in
+                    DeviceTrackRowView(
+                        track: track,
+                        showArtwork: showArtwork,
+                        isCurrentTrack: viewModel.audioPlayer.currentTrackID == track.id,
+                        isPlaying: viewModel.audioPlayer.currentTrackID == track.id && viewModel.audioPlayer.isPlaying,
+                        isLoading: viewModel.audioPlayer.currentTrackID == track.id && viewModel.audioPlayer.isLoading,
+                        onTogglePlay: { viewModel.togglePlayback(for: track) },
+                        onReveal: { viewModel.revealDeviceTrackInFinder(track) },
+                        loadFallbackArtwork: { await viewModel.loadEmbeddedArtworkIfNeeded(for: track) }
+                    )
+                }
+            }
+            .padding(12)
+        }
+    }
+
+    private func groupedMasterDetailView(
+        groups: [DeviceTrackGroup],
+        selectedGroup: DeviceTrackGroup?,
+        isAlbumMode: Bool,
+        showArtwork: Bool,
+        onSelect: @escaping (DeviceTrackGroup) -> Void
+    ) -> some View {
+        HStack(spacing: 0) {
+            // 左侧：歌手或专辑分类目录
+            ScrollView {
+                LazyVStack(spacing: 4) {
+                    ForEach(groups) { group in
+                        let isSelected = selectedGroup?.id == group.id
+                        DeviceGroupListRowView(
+                            group: group,
+                            isAlbumMode: isAlbumMode,
+                            showArtwork: showArtwork,
+                            isSelected: isSelected,
+                            onSelect: { onSelect(group) },
+                            loadFallbackArtwork: {
+                                guard let tr = group.artworkTrack else { return nil }
+                                return await viewModel.loadEmbeddedArtworkIfNeeded(for: tr)
+                            }
+                        )
+                    }
+                }
+                .padding(8)
+            }
+            .frame(width: isAlbumMode ? 215 : 195)
+            .background(Color(nsColor: .underPageBackgroundColor).opacity(0.65))
+
+            Divider()
+
+            // 右侧：选中歌手 / 专辑详情头卡 + 曲目列表
+            if let active = selectedGroup {
+                VStack(spacing: 0) {
+                    DeviceGroupHeaderCardView(
+                        group: active,
+                        isAlbumMode: isAlbumMode,
+                        showArtwork: showArtwork,
+                        onPlayAll: { viewModel.playDeviceGroup(active) },
+                        loadFallbackArtwork: {
+                            guard let tr = active.artworkTrack else { return nil }
+                            return await viewModel.loadEmbeddedArtworkIfNeeded(for: tr)
+                        }
+                    )
+                    Divider()
+                    trackListScrollView(tracks: active.tracks, showArtwork: showArtwork)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                Text("请选择左侧分类查看歌曲")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
     }
@@ -611,6 +731,154 @@ private struct DeviceTrackCoverThumb: View {
                     .font(.system(size: 16))
                     .foregroundStyle(Color.secondary)
             }
+        }
+    }
+}
+
+private struct DeviceGroupListRowView: View {
+    let group: DeviceTrackGroup
+    let isAlbumMode: Bool
+    let showArtwork: Bool
+    let isSelected: Bool
+    let onSelect: () -> Void
+    let loadFallbackArtwork: () async -> URL?
+
+    @State private var fallbackArtworkURL: URL?
+
+    var body: some View {
+        let artURL = group.artworkTrack?.artworkURL ?? fallbackArtworkURL
+
+        Button(action: onSelect) {
+            HStack(spacing: 9) {
+                if isAlbumMode {
+                    ZStack {
+                        if showArtwork, let url = artURL, let nsImage = NSImage(contentsOf: url) {
+                            Image(nsImage: nsImage)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: 36, height: 36)
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                        } else {
+                            RoundedRectangle(cornerRadius: 6)
+                                .fill(Color.secondary.opacity(0.14))
+                                .frame(width: 36, height: 36)
+                            Image(systemName: "opticaldisc")
+                                .font(.system(size: 14))
+                                .foregroundStyle(Color.secondary)
+                        }
+                    }
+                } else {
+                    ZStack {
+                        Circle()
+                            .fill(isSelected ? Color.accentColor.opacity(0.22) : Color.secondary.opacity(0.14))
+                            .frame(width: 30, height: 30)
+                        Image(systemName: "music.mic")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(group.title)
+                        .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(Color.primary)
+                        .lineLimit(1)
+                    Text(group.subtitle)
+                        .font(.system(size: 10))
+                        .foregroundStyle(Color.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(
+                isSelected ? Color.accentColor.opacity(0.16) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 8)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(isSelected ? Color.accentColor.opacity(0.45) : Color.clear, lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .task(id: group.id) {
+            guard isAlbumMode, showArtwork, group.artworkTrack?.artworkURL == nil, fallbackArtworkURL == nil else { return }
+            fallbackArtworkURL = await loadFallbackArtwork()
+        }
+    }
+}
+
+private struct DeviceGroupHeaderCardView: View {
+    let group: DeviceTrackGroup
+    let isAlbumMode: Bool
+    let showArtwork: Bool
+    let onPlayAll: () -> Void
+    let loadFallbackArtwork: () async -> URL?
+
+    @State private var fallbackArtworkURL: URL?
+
+    var body: some View {
+        let artURL = group.artworkTrack?.artworkURL ?? fallbackArtworkURL
+
+        HStack(spacing: 12) {
+            if isAlbumMode {
+                ZStack {
+                    if showArtwork, let url = artURL, let nsImage = NSImage(contentsOf: url) {
+                        Image(nsImage: nsImage)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 56, height: 56)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.8))
+                    } else {
+                        RoundedRectangle(cornerRadius: 8)
+                            .fill(Color.secondary.opacity(0.12))
+                            .frame(width: 56, height: 56)
+                        Image(systemName: "opticaldisc")
+                            .font(.system(size: 22))
+                            .foregroundStyle(Color.secondary)
+                    }
+                }
+            } else {
+                ZStack {
+                    Circle()
+                        .fill(Color.accentColor.opacity(0.14))
+                        .frame(width: 44, height: 44)
+                    Image(systemName: "music.mic")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(Color.accentColor)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(group.title)
+                    .font(.system(size: 15, weight: .semibold))
+                    .lineLimit(1)
+                Text(group.subtitle)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Color.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 8)
+
+            Button(action: onPlayAll) {
+                Label(isAlbumMode ? "播放专辑" : "播放全部", systemImage: "play.fill")
+                    .font(.system(size: 12, weight: .medium))
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .disabled(group.tracks.isEmpty)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.65))
+        .task(id: group.id) {
+            guard isAlbumMode, showArtwork, group.artworkTrack?.artworkURL == nil, fallbackArtworkURL == nil else { return }
+            fallbackArtworkURL = await loadFallbackArtwork()
         }
     }
 }

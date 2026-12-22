@@ -221,6 +221,9 @@ public struct ConnectedIPodState: Identifiable, Hashable, Sendable {
     public let volumeName: String
     public let recognizedDevice: IPodDevice
     public let modelDisplayName: String
+    public let rawModelColorName: String
+    public let modelNumber: String
+    public let familyId: Int
     public let serialNumber: String
     public let firewireGuid: String
     public let firmwareVersion: String
@@ -239,6 +242,9 @@ public struct ConnectedIPodState: Identifiable, Hashable, Sendable {
         volumeName: String,
         recognizedDevice: IPodDevice,
         modelDisplayName: String,
+        rawModelColorName: String = "",
+        modelNumber: String = "",
+        familyId: Int = -1,
         serialNumber: String = "",
         firewireGuid: String = "",
         firmwareVersion: String = "",
@@ -256,6 +262,9 @@ public struct ConnectedIPodState: Identifiable, Hashable, Sendable {
         self.volumeName = volumeName
         self.recognizedDevice = recognizedDevice
         self.modelDisplayName = modelDisplayName
+        self.rawModelColorName = rawModelColorName
+        self.modelNumber = modelNumber
+        self.familyId = familyId
         self.serialNumber = serialNumber
         self.firewireGuid = firewireGuid
         self.firmwareVersion = firmwareVersion

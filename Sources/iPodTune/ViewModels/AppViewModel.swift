@@ -25,6 +25,32 @@ enum PlaybackSourceKind {
     case deviceLibrary
 }
 
+enum DeviceLibraryBrowseMode: String, CaseIterable, Identifiable {
+    case allTracks = "全部歌曲"
+    case byArtist = "按歌手"
+    case byAlbum = "按专辑"
+
+    var id: String { rawValue }
+}
+
+enum DeviceTrackSortField: String, CaseIterable, Identifiable {
+    case defaultOrder = "默认顺序"
+    case artist = "按歌手"
+    case album = "按专辑"
+    case title = "按歌名"
+    case duration = "按时长"
+
+    var id: String { rawValue }
+}
+
+struct DeviceTrackGroup: Identifiable, Hashable {
+    let id: String
+    let title: String
+    let subtitle: String
+    let artworkTrack: IPodLibraryTrack?
+    let tracks: [IPodLibraryTrack]
+}
+
 @MainActor
 @Observable
 final class AppViewModel {
@@ -46,6 +72,7 @@ final class AppViewModel {
         }
     }
     var deviceSearchText: String = ""
+    var expandedFamilies: Set<IPodFamily> = [IPodCatalog.defaultDevice.family]
 
     // 已连接的真实 iPod 设备状态
     var connectedIPods: [ConnectedIPodState] = []
@@ -54,6 +81,11 @@ final class AppViewModel {
     var isRemountingDevice: Bool = false
     var isRepairingDeviceTags: Bool = false
     var deviceTrackSearchText: String = ""
+    var deviceBrowseMode: DeviceLibraryBrowseMode = .allTracks
+    var deviceSortField: DeviceTrackSortField = .defaultOrder
+    var deviceSortAscending: Bool = true
+    var selectedArtistGroupID: String?
+    var selectedAlbumGroupID: String?
 
     // 导入到 iPod 弹窗与进度
     var pendingDeviceImportTracks: [AudioTrack] = []
@@ -136,6 +168,213 @@ final class AppViewModel {
             $0.displayTitle.lowercased().contains(q)
                 || $0.artist.lowercased().contains(q)
                 || $0.album.lowercased().contains(q)
+        }
+    }
+
+    /// 按歌手聚类的设备曲库分组（未知艺术家排在末尾）
+    var artistGroups: [DeviceTrackGroup] {
+        let base = filteredDeviceTracks
+        guard !base.isEmpty else { return [] }
+
+        var buckets: [String: [IPodLibraryTrack]] = [:]
+        for tr in base {
+            let name = Self.normalizedArtistName(tr.artist)
+            buckets[name, default: []].append(tr)
+        }
+
+        let sortedKeys = buckets.keys.sorted { lhs, rhs in
+            if lhs == "未知艺术家" { return false }
+            if rhs == "未知艺术家" { return true }
+            let cmp = lhs.localizedStandardCompare(rhs)
+            return deviceSortAscending ? (cmp == .orderedAscending) : (cmp == .orderedDescending)
+        }
+
+        return sortedKeys.map { artistName in
+            let groupTracks = sortDeviceTracks(buckets[artistName] ?? [], field: deviceSortField == .defaultOrder ? .album : deviceSortField, ascending: deviceSortAscending)
+            let albums = Set(groupTracks.map { Self.normalizedAlbumName($0.album) })
+            let coverTrack = groupTracks.first(where: { $0.artworkURL != nil }) ?? groupTracks.first
+            return DeviceTrackGroup(
+                id: "artist::\(artistName)",
+                title: artistName,
+                subtitle: "\(albums.count) 张专辑 · \(groupTracks.count) 首",
+                artworkTrack: coverTrack,
+                tracks: groupTracks
+            )
+        }
+    }
+
+    /// 按专辑聚类的设备曲库分组（未知专辑排在末尾）
+    var albumGroups: [DeviceTrackGroup] {
+        let base = filteredDeviceTracks
+        guard !base.isEmpty else { return [] }
+
+        var buckets: [String: [IPodLibraryTrack]] = [:]
+        for tr in base {
+            let name = Self.normalizedAlbumName(tr.album)
+            buckets[name, default: []].append(tr)
+        }
+
+        let sortedKeys = buckets.keys.sorted { lhs, rhs in
+            if lhs == "未知专辑" { return false }
+            if rhs == "未知专辑" { return true }
+            let cmp = lhs.localizedStandardCompare(rhs)
+            return deviceSortAscending ? (cmp == .orderedAscending) : (cmp == .orderedDescending)
+        }
+
+        return sortedKeys.map { albumName in
+            let raw = buckets[albumName] ?? []
+            let groupTracks = sortDeviceTracks(raw, field: deviceSortField, ascending: deviceSortAscending, preferTrackNumberForDefault: true)
+            let artists = Set(groupTracks.map { Self.normalizedArtistName($0.artist) }.filter { $0 != "未知艺术家" })
+            let artistSummary: String = {
+                if artists.isEmpty { return "未知艺术家" }
+                if artists.count == 1, let single = artists.first { return single }
+                return "多位歌手"
+            }()
+            let coverTrack = groupTracks.first(where: { $0.artworkURL != nil }) ?? groupTracks.first
+            return DeviceTrackGroup(
+                id: "album::\(albumName)",
+                title: albumName,
+                subtitle: "\(artistSummary) · \(groupTracks.count) 首",
+                artworkTrack: coverTrack,
+                tracks: groupTracks
+            )
+        }
+    }
+
+    var activeArtistGroup: DeviceTrackGroup? {
+        let groups = artistGroups
+        if let id = selectedArtistGroupID, let hit = groups.first(where: { $0.id == id }) {
+            return hit
+        }
+        return groups.first
+    }
+
+    var activeAlbumGroup: DeviceTrackGroup? {
+        let groups = albumGroups
+        if let id = selectedAlbumGroupID, let hit = groups.first(where: { $0.id == id }) {
+            return hit
+        }
+        return groups.first
+    }
+
+    /// 当前界面可见的排序后设备曲目列表（底部播放器上下首切换自动跟随）
+    var displayedDeviceTracks: [IPodLibraryTrack] {
+        switch deviceBrowseMode {
+        case .allTracks:
+            return sortDeviceTracks(filteredDeviceTracks, field: deviceSortField, ascending: deviceSortAscending)
+        case .byArtist:
+            return activeArtistGroup?.tracks ?? []
+        case .byAlbum:
+            return activeAlbumGroup?.tracks ?? []
+        }
+    }
+
+    private static func normalizedArtistName(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == "Unknown Artist" { return "未知艺术家" }
+        return trimmed
+    }
+
+    private static func normalizedAlbumName(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == "Unknown Album" { return "未知专辑" }
+        return trimmed
+    }
+
+    private func sortDeviceTracks(
+        _ list: [IPodLibraryTrack],
+        field: DeviceTrackSortField,
+        ascending: Bool,
+        preferTrackNumberForDefault: Bool = false
+    ) -> [IPodLibraryTrack] {
+        switch field {
+        case .defaultOrder:
+            if preferTrackNumberForDefault {
+                let sorted = list.sorted { lhs, rhs in
+                    let lNum = lhs.trackNumber > 0 ? lhs.trackNumber : Int.max
+                    let rNum = rhs.trackNumber > 0 ? rhs.trackNumber : Int.max
+                    if lNum != rNum { return lNum < rNum }
+                    return lhs.displayTitle.localizedStandardCompare(rhs.displayTitle) == .orderedAscending
+                }
+                return ascending ? sorted : sorted.reversed()
+            }
+            return ascending ? list : list.reversed()
+        case .artist:
+            return list.sorted { lhs, rhs in
+                let la = Self.normalizedArtistName(lhs.artist)
+                let ra = Self.normalizedArtistName(rhs.artist)
+                if la != ra {
+                    if la == "未知艺术家" { return false }
+                    if ra == "未知艺术家" { return true }
+                    let cmp = la.localizedStandardCompare(ra)
+                    return ascending ? (cmp == .orderedAscending) : (cmp == .orderedDescending)
+                }
+                let lAlb = Self.normalizedAlbumName(lhs.album)
+                let rAlb = Self.normalizedAlbumName(rhs.album)
+                if lAlb != rAlb {
+                    return lAlb.localizedStandardCompare(rAlb) == .orderedAscending
+                }
+                if lhs.trackNumber != rhs.trackNumber {
+                    return lhs.trackNumber < rhs.trackNumber
+                }
+                return lhs.displayTitle.localizedStandardCompare(rhs.displayTitle) == .orderedAscending
+            }
+        case .album:
+            return list.sorted { lhs, rhs in
+                let la = Self.normalizedAlbumName(lhs.album)
+                let ra = Self.normalizedAlbumName(rhs.album)
+                if la != ra {
+                    if la == "未知专辑" { return false }
+                    if ra == "未知专辑" { return true }
+                    let cmp = la.localizedStandardCompare(ra)
+                    return ascending ? (cmp == .orderedAscending) : (cmp == .orderedDescending)
+                }
+                let lNum = lhs.trackNumber > 0 ? lhs.trackNumber : Int.max
+                let rNum = rhs.trackNumber > 0 ? rhs.trackNumber : Int.max
+                if lNum != rNum { return lNum < rNum }
+                return lhs.displayTitle.localizedStandardCompare(rhs.displayTitle) == .orderedAscending
+            }
+        case .title:
+            return list.sorted { lhs, rhs in
+                let cmp = lhs.displayTitle.localizedStandardCompare(rhs.displayTitle)
+                return ascending ? (cmp == .orderedAscending) : (cmp == .orderedDescending)
+            }
+        case .duration:
+            return list.sorted { lhs, rhs in
+                if lhs.durationSeconds == rhs.durationSeconds {
+                    return lhs.displayTitle.localizedStandardCompare(rhs.displayTitle) == .orderedAscending
+                }
+                return ascending ? (lhs.durationSeconds < rhs.durationSeconds) : (lhs.durationSeconds > rhs.durationSeconds)
+            }
+        }
+    }
+
+    // MARK: - 侧边栏大类折叠控制
+
+    func isFamilyExpanded(_ family: IPodFamily) -> Bool {
+        if !deviceSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return true
+        }
+        return expandedFamilies.contains(family)
+    }
+
+    var areAllFamiliesExpanded: Bool {
+        expandedFamilies.count == IPodFamily.allCases.count
+    }
+
+    func toggleFamilyExpansion(_ family: IPodFamily) {
+        if expandedFamilies.contains(family) {
+            expandedFamilies.remove(family)
+        } else {
+            expandedFamilies.insert(family)
+        }
+    }
+
+    func toggleExpandOrCollapseAllFamilies() {
+        if areAllFamiliesExpanded {
+            expandedFamilies.removeAll()
+        } else {
+            expandedFamilies = Set(IPodFamily.allCases)
         }
     }
 
@@ -370,6 +609,7 @@ final class AppViewModel {
         selectedDevice = device
         if switchToLocalConverter {
             workspaceMode = .localConverter
+            expandedFamilies.insert(device.family)
         }
         let notices = config.sanitize(for: device, adaptArtworkMode: true)
         if !notices.isEmpty {
@@ -618,7 +858,7 @@ final class AppViewModel {
     var canSkipPlayback: Bool {
         switch playbackSource {
         case .localQueue: return tracks.count > 1
-        case .deviceLibrary: return filteredDeviceTracks.count > 1
+        case .deviceLibrary: return displayedDeviceTracks.count > 1
         }
     }
 
@@ -636,6 +876,15 @@ final class AppViewModel {
         audioPlayer.togglePlay(item: item)
     }
 
+    func playDeviceGroup(_ group: DeviceTrackGroup) {
+        guard let first = group.tracks.first,
+              let item = PlayableAudioItem.from(deviceTrack: first) else {
+            return
+        }
+        playbackSource = .deviceLibrary
+        audioPlayer.play(item: item)
+    }
+
     func playPreviousTrack() {
         switch playbackSource {
         case .localQueue:
@@ -649,7 +898,7 @@ final class AppViewModel {
             audioPlayer.play(track: tracks[prevIdx])
 
         case .deviceLibrary:
-            let list = filteredDeviceTracks
+            let list = displayedDeviceTracks
             guard !list.isEmpty else { return }
             guard let currentID = audioPlayer.currentTrackID,
                   let idx = list.firstIndex(where: { $0.id == currentID }) else {
@@ -678,7 +927,7 @@ final class AppViewModel {
             audioPlayer.play(track: tracks[nextIdx])
 
         case .deviceLibrary:
-            let list = filteredDeviceTracks
+            let list = displayedDeviceTracks
             guard !list.isEmpty else { return }
             guard let currentID = audioPlayer.currentTrackID,
                   let idx = list.firstIndex(where: { $0.id == currentID }) else {

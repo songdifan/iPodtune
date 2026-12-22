@@ -71,6 +71,53 @@ final class IPodDirectSyncTests: XCTestCase {
         XCTAssertFalse(mgr.isManuallyDisconnected(key: key))
     }
 
+    func testOfficialMacIconAndColorResolution() {
+        // 1. 粉色 iPod nano 5G (YM010WPE72L) -> .pink & iPod16-Pink.icns
+        let nano5Pink = IPodAppearanceResolver.resolve(
+            deviceID: "ipod-nano-5g",
+            familyId: 16,
+            usbProductId: 0x1265,
+            serialNumber: "YM010WPE72L"
+        )
+        XCTAssertEqual(nano5Pink.shellColor, .pink)
+        XCTAssertEqual(nano5Pink.shellColor?.displayName, "粉色")
+        XCTAssertEqual(nano5Pink.iconName, "iPod16-Pink")
+        XCTAssertNotNil(nano5Pink.iconURL, "macOS 应能定位系统自带的 iPod16-Pink.icns")
+
+        // 2. 黑色 iPod classic (YMV) -> .black & iPod11-Black.icns
+        let classicBlack = IPodAppearanceResolver.resolve(
+            deviceID: "ipod-classic-6g-7g",
+            familyId: 11,
+            usbProductId: 0x1261,
+            serialNumber: "8K940ABCYMV"
+        )
+        XCTAssertEqual(classicBlack.shellColor, .black)
+        XCTAssertEqual(classicBlack.iconName, "iPod11-Black")
+        XCTAssertNotNil(classicBlack.iconURL)
+
+        // 3. 2015 款蓝色 iPod nano 7G (GK62) -> .blue & iPod18A-Blue.icns
+        let nano7Blue = IPodAppearanceResolver.resolve(
+            deviceID: "ipod-nano-7g",
+            familyId: 18,
+            usbProductId: 0x1267,
+            serialNumber: "DCYABC12GK62"
+        )
+        XCTAssertEqual(nano7Blue.shellColor, .blue)
+        XCTAssertEqual(nano7Blue.iconName, "iPod18A-Blue")
+        XCTAssertNotNil(nano7Blue.iconURL)
+
+        // 4. U2 黑红特别版 iPod photo (TM2) -> .blackRed & iPod5-BlackRed.icns
+        let u2Photo = IPodAppearanceResolver.resolve(
+            deviceID: "ipod-4g-photo",
+            familyId: 5,
+            usbProductId: 0x1204,
+            serialNumber: "JQ512ABCTM2"
+        )
+        XCTAssertEqual(u2Photo.shellColor, .blackRed)
+        XCTAssertEqual(u2Photo.iconName, "iPod5-BlackRed")
+        XCTAssertNotNil(u2Photo.iconURL)
+    }
+
     func testEndToEndImportAutoTranscodeArtworkAndSaveMacCopy() async throws {
         let ffmpeg = try XCTUnwrap(locator.ffmpegURL)
         let helper = try XCTUnwrap(locator.gpodHelperURL)
