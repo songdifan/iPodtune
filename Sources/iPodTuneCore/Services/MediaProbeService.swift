@@ -108,6 +108,11 @@ public final class MediaProbeService: Sendable {
         let title = tags["title"] ?? url.deletingPathExtension().lastPathComponent
         let artist = tags["artist"] ?? tags["album_artist"] ?? ""
         let album = tags["album"] ?? ""
+        let albumArtist = tags["album_artist"] ?? tags["albumartist"] ?? ""
+        let genre = tags["genre"] ?? ""
+        let trackNumber = Self.parseSlashNumber(tags["track"] ?? tags["tracknumber"])
+        let discNumber = Self.parseSlashNumber(tags["disc"] ?? tags["discnumber"])
+        let year = Self.parseYear(tags["date"] ?? tags["year"])
 
         let codecName = audioStream?.codecName ?? url.pathExtension.lowercased()
         let sampleRate = Int(audioStream?.sampleRate ?? "") ?? 44100
@@ -124,6 +129,11 @@ public final class MediaProbeService: Sendable {
             title: title,
             artist: artist,
             album: album,
+            albumArtist: albumArtist,
+            genre: genre,
+            trackNumber: trackNumber,
+            discNumber: discNumber,
+            year: year,
             codecName: codecName,
             sampleRate: sampleRate,
             bitDepth: bitDepth,
@@ -169,6 +179,19 @@ public final class MediaProbeService: Sendable {
             for (k, v) in formatTags { result[k.lowercased()] = v }
         }
         return result
+    }
+
+    private static func parseSlashNumber(_ raw: String?) -> Int? {
+        guard let raw else { return nil }
+        let first = raw.split(separator: "/").first.map(String.init)?.trimmingCharacters(in: .whitespaces)
+        return first.flatMap(Int.init)
+    }
+
+    private static func parseYear(_ raw: String?) -> Int? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 4 else { return nil }
+        return Int(trimmed.prefix(4))
     }
 
     private static func inferBitDepth(stream: FFProbeStream?) -> Int? {

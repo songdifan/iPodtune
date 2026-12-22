@@ -28,6 +28,16 @@ if [[ -f "$ROOT_DIR/Resources/AppIcon.icns" ]]; then
   cp "$ROOT_DIR/Resources/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 fi
 
+if [[ ! -x "$ROOT_DIR/Resources/bin/ipodtune-gpod" && -x "$ROOT_DIR/Scripts/build_gpod_helper.sh" ]]; then
+  "$ROOT_DIR/Scripts/build_gpod_helper.sh"
+fi
+
+if [[ -x "$ROOT_DIR/Resources/bin/ipodtune-gpod" ]]; then
+  mkdir -p "$APP_BUNDLE/Contents/Resources/bin"
+  cp "$ROOT_DIR/Resources/bin/ipodtune-gpod" "$APP_BUNDLE/Contents/Resources/bin/ipodtune-gpod"
+  chmod +x "$APP_BUNDLE/Contents/Resources/bin/ipodtune-gpod"
+fi
+
 cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

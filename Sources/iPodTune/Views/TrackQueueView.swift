@@ -66,19 +66,6 @@ struct TrackQueueView: View {
                 }
             }
 
-            if let playingTrack = viewModel.currentPlayingTrack {
-                Divider()
-                MiniPlayerBar(
-                    track: playingTrack,
-                    device: viewModel.selectedDevice,
-                    player: viewModel.audioPlayer,
-                    canSkip: viewModel.tracks.count > 1,
-                    onPrevious: { viewModel.playPreviousTrack() },
-                    onNext: { viewModel.playNextTrack() },
-                    onClose: { viewModel.audioPlayer.stop() }
-                )
-            }
-
             Divider()
             bottomActionBar
         }
@@ -484,8 +471,9 @@ private struct TrackRowView: View {
     }
 }
 
-private struct TrackArtworkThumbView: View {
+struct TrackArtworkThumbView: View {
     let artworkData: Data?
+    var artworkFileURL: URL? = nil
     let showArtwork: Bool
     let hasArtworkInSource: Bool
 
@@ -501,13 +489,23 @@ private struct TrackArtworkThumbView: View {
                         RoundedRectangle(cornerRadius: 7)
                             .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.8)
                     )
+            } else if showArtwork, let url = artworkFileURL, let nsImage = NSImage(contentsOf: url) {
+                Image(nsImage: nsImage)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 44, height: 44)
+                    .clipShape(RoundedRectangle(cornerRadius: 7))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7)
+                            .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.8)
+                    )
             } else {
                 RoundedRectangle(cornerRadius: 7)
                     .fill(Color.secondary.opacity(0.12))
                     .frame(width: 44, height: 44)
                 Image(systemName: (showArtwork && hasArtworkInSource) ? "music.quarternote.3" : "waveform")
                     .font(.system(size: 17))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.secondary)
             }
         }
         .help(showArtwork ? (hasArtworkInSource ? "已读取专辑封面" : "源文件无内嵌专辑封面") : "当前所选 iPod 机型不支持显示专辑封面")
@@ -615,10 +613,10 @@ private struct SummaryBannerView: View {
     }
 }
 
-/// 底部内置迷你试听播放条
-private struct MiniPlayerBar: View {
-    let track: AudioTrack
-    let device: IPodDevice
+/// 底部内置迷你试听播放条（共享于设备内曲库与本地转换队列）
+struct MiniPlayerBar: View {
+    let item: PlayableAudioItem
+    let showArtwork: Bool
     @Bindable var player: AudioPlayerService
     let canSkip: Bool
     let onPrevious: () -> Void
@@ -637,30 +635,31 @@ private struct MiniPlayerBar: View {
             // 迷你封面 + 曲目信息
             HStack(spacing: 9) {
                 TrackArtworkThumbView(
-                    artworkData: track.artworkData,
-                    showArtwork: device.supportsArtwork,
-                    hasArtworkInSource: track.metadata?.hasArtwork == true
+                    artworkData: item.artworkData,
+                    artworkFileURL: item.artworkFileURL,
+                    showArtwork: showArtwork,
+                    hasArtworkInSource: item.hasArtwork
                 )
                 .scaleEffect(0.82)
                 .frame(width: 36, height: 36)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(track.displayTitle)
+                    Text(item.title)
                         .font(.system(size: 12, weight: .semibold))
                         .lineLimit(1)
                     if let err = player.playbackError {
                         Text(err)
                             .font(.system(size: 10.5))
-                            .foregroundStyle(.red)
+                            .foregroundStyle(Color.red)
                             .lineLimit(1)
                     } else {
-                        Text(track.displayArtistAlbum)
+                        Text(item.artistAlbum)
                             .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.secondary)
                             .lineLimit(1)
                     }
                 }
-                .frame(width: 135, alignment: .leading)
+                .frame(width: 140, alignment: .leading)
             }
 
             // 播放控制按钮
@@ -674,7 +673,7 @@ private struct MiniPlayerBar: View {
                 .foregroundStyle(canSkip ? Color.primary : Color.secondary.opacity(0.4))
 
                 Button {
-                    player.togglePlay(track: track)
+                    player.togglePlay(item: item)
                 } label: {
                     if player.isLoading {
                         ProgressView()

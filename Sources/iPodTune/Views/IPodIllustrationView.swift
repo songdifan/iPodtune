@@ -108,7 +108,7 @@ struct IPodIllustrationView: View {
                     screenRatio: 0.44,
                     wheelScale: 0.48
                 )
-            case "ipod-nano-4g-5g":
+            case "ipod-nano-4g":
                 ClickWheelIPodBody(
                     height: height,
                     aspect: 0.42,
@@ -117,6 +117,17 @@ struct IPodIllustrationView: View {
                     screenStyle: .colorTall,
                     screenRatio: 0.45,
                     wheelScale: 0.72,
+                    cornerFactor: 0.18
+                )
+            case "ipod-nano-5g":
+                ClickWheelIPodBody(
+                    height: height,
+                    aspect: 0.42,
+                    shellColors: [Color(red: 0.58, green: 0.40, blue: 0.84), Color(red: 0.42, green: 0.26, blue: 0.68)],
+                    wheelColor: Color(white: 0.96),
+                    screenStyle: .colorTall,
+                    screenRatio: 0.48,
+                    wheelScale: 0.70,
                     cornerFactor: 0.18
                 )
             case "ipod-nano-6g":

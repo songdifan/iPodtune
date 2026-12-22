@@ -1,6 +1,8 @@
 .build/
 build/
 .swiftpm/
+Resources/bin/
+Vendor/
 *.xcodeproj
 *.xcworkspace
 .DS_Store

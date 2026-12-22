@@ -460,11 +460,11 @@ public enum IPodCatalog {
             hardwareNotes: "经典矮胖视频版，支持 Cover Flow 封面浏览，开启封面规范化可显著提升滑动流畅度。"
         ),
         IPodDevice(
-            id: "ipod-nano-4g-5g",
+            id: "ipod-nano-4g",
             family: .nano,
-            name: "iPod nano 4G / 5G",
-            subtitle: "修长弧面屏 · 5G 带摄像头 · 8/16GB",
-            releaseYears: "2008–2009",
+            name: "iPod nano 4G",
+            subtitle: "修长弧面屏 · 8/16GB",
+            releaseYears: "2008",
             screen: .color,
             supportedFormats: [.aac, .alac, .mp3, .aiff, .wav],
             maxBitDepth: 16,
@@ -479,7 +479,29 @@ public enum IPodCatalog {
             defaultSampleRate: 44100,
             aacNote: "16–320k",
             alacNote: "支持",
-            hardwareNotes: "弧面铝制机身，8/16GB 闪存，日常推荐 AAC 256k，无损严格限制 16-bit/44.1kHz。"
+            hardwareNotes: "弧面铝制修长机身，8/16GB 闪存，支持摇动换歌；日常推荐 AAC 256k，无损严格限制 16-bit/44.1kHz。"
+        ),
+        IPodDevice(
+            id: "ipod-nano-5g",
+            family: .nano,
+            name: "iPod nano 5G (摄像版)",
+            subtitle: "修长弧面屏 · 摄像头与 FM · 8/16GB",
+            releaseYears: "2009",
+            screen: .color,
+            supportedFormats: [.aac, .alac, .mp3, .aiff, .wav],
+            maxBitDepth: 16,
+            supportedSampleRates: [44100, 48000],
+            minAACBitrate: 16,
+            maxAACBitrate: 320,
+            minMP3Bitrate: 16,
+            maxMP3Bitrate: 320,
+            maxArtworkDimension: 600,
+            defaultFormat: .aac,
+            defaultBitrate: 256,
+            defaultSampleRate: 44100,
+            aacNote: "16–320k",
+            alacNote: "支持",
+            hardwareNotes: "抛光阳极氧化铝机身，配备摄像镜头、FM 收音机与扬声器；原生支持 16-bit/44.1–48kHz AAC/ALAC/MP3/AIFF/WAV，日常推荐 AAC 256k 或 16-bit ALAC。"
         ),
         IPodDevice(
             id: "ipod-nano-6g",

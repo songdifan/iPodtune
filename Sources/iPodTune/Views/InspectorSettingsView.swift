@@ -137,18 +137,113 @@ struct InspectorSettingsView: View {
                 VStack(alignment: .leading, spacing: 9) {
                     Text("同步与导出选项")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.secondary)
 
                     Toggle("原生兼容歌曲直通复制（免二次压缩）", isOn: $viewModel.config.copyCompatibleDirectly)
+                    Toggle("导入 iPod 时同时保存一份到 Mac", isOn: $viewModel.config.alsoSaveCopyToMac)
                     Toggle("保留原专辑文件夹层级", isOn: $viewModel.config.preserveFolderStructure)
                     Toggle("转换完成后自动导入 Apple Music", isOn: $viewModel.config.importToAppleMusic)
                 }
                 .font(.system(size: 12))
-                .disabled(viewModel.isConverting)
+                .disabled(viewModel.isConverting || viewModel.isImportingToDevice)
+
+                Divider()
+
+                // 5. 歌曲转换缓存与 Mac 保存位置设置
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("转换缓存与保存位置")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Color.secondary)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Label("转换缓存位置", systemImage: "internaldrive")
+                                .font(.system(size: 11.5, weight: .medium))
+                            Spacer()
+                            Text("已占 \(formatBytes(viewModel.cacheSizeBytes))")
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(Color.secondary)
+                        }
+
+                        Text(viewModel.config.cacheDirectory.path)
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(Color.secondary)
+                            .lineLimit(2)
+                            .truncationMode(.middle)
+                            .help(viewModel.config.cacheDirectory.path)
+
+                        if let avail = viewModel.cacheVolumeAvailableBytes {
+                            Text("所在磁盘剩余空间：\(formatBytes(avail))")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(Color.secondary)
+                        }
+
+                        HStack(spacing: 6) {
+                            Button("更改位置…") {
+                                viewModel.pickCacheDirectory()
+                            }
+                            .controlSize(.small)
+
+                            Button("打开") {
+                                viewModel.openCacheDirectoryInFinder()
+                            }
+                            .controlSize(.small)
+
+                            Spacer()
+
+                            Button("清空缓存") {
+                                viewModel.clearCacheDirectory()
+                            }
+                            .controlSize(.small)
+                        }
+                        .disabled(viewModel.isConverting || viewModel.isImportingToDevice)
+                    }
+                    .padding(10)
+                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.06), lineWidth: 1))
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Label("Mac 保存/导出目录", systemImage: "folder")
+                                .font(.system(size: 11.5, weight: .medium))
+                            Spacer()
+                        }
+                        Text(viewModel.config.outputDirectory.path)
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(Color.secondary)
+                            .lineLimit(2)
+                            .truncationMode(.middle)
+                            .help(viewModel.config.outputDirectory.path)
+
+                        HStack(spacing: 6) {
+                            Button("更改目录…") {
+                                viewModel.pickOutputDirectory()
+                            }
+                            .controlSize(.small)
+
+                            Button("打开") {
+                                viewModel.openOutputDirectoryInFinder()
+                            }
+                            .controlSize(.small)
+                            Spacer()
+                        }
+                        .disabled(viewModel.isConverting || viewModel.isImportingToDevice)
+                    }
+                    .padding(10)
+                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.06), lineWidth: 1))
+                }
             }
             .padding(14)
         }
         .background(Color(nsColor: .underPageBackgroundColor))
+    }
+
+    private func formatBytes(_ bytes: Int64) -> String {
+        let formatter = ByteCountFormatter()
+        formatter.allowedUnits = [.useGB, .useMB, .useKB]
+        formatter.countStyle = .file
+        return formatter.string(fromByteCount: bytes)
     }
 
     private func isPresetActive(_ preset: ConversionPreset) -> Bool {

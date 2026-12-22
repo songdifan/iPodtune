@@ -1,0 +1,624 @@
+import Foundation
+
+public enum IPodSyncError: LocalizedError, Sendable {
+    case gpodHelperNotFound
+    case deviceNotMounted
+    case helperFailed(String)
+    case noValidTracksToImport
+
+    public var errorDescription: String? {
+        switch self {
+        case .gpodHelperNotFound:
+            return "未找到内置 iPod 同步引擎 (ipodtune-gpod)，请重新运行打包脚本。"
+        case .deviceNotMounted:
+            return "该 iPod 磁盘尚未挂载到系统，请先在访达中勾选「启用磁盘用途」或尝试重新挂载。"
+        case .helperFailed(let msg):
+            return msg
+        case .noValidTracksToImport:
+            return "没有可导入的音频文件。"
+        }
+    }
+}
+
+/// iPod 真机识别、曲库与封面解析、以及直接导入（含不兼容格式自动转码与可选保存到 Mac）服务
+public final class IPodSyncService: Sendable {
+    private let locator: ToolLocator
+
+    public init(locator: ToolLocator = ToolLocator()) {
+        self.locator = locator
+    }
+
+    // MARK: - 1. 探测 USB 在线的 iPod
+
+    public func probeUSBIPods() async -> [USBIPodPresence] {
+        guard let helper = locator.gpodHelperURL else { return [] }
+        guard let data = try? await runProcess(executableURL: helper, arguments: ["usb-probe"]) else {
+            return []
+        }
+        return (try? JSONDecoder().decode([USBIPodPresence].self, from: data)) ?? []
+    }
+
+    // MARK: - 2. 尝试通过 USB Reset 唤醒并挂载磁盘
+
+    public func remountUSBDevice(productId: Int?) async -> Bool {
+        guard let helper = locator.gpodHelperURL else { return false }
+        var args = ["usb-remount"]
+        if let pid = productId {
+            args += ["--pid", "\(pid)"]
+        }
+        return (try? await runProcess(executableURL: helper, arguments: args)) != nil
+    }
+
+    // MARK: - 3. 扫描所有已接入的 iPod（合并 /Volumes 挂载卷与 USB 探测结果）
+
+    public func scanConnectedIPods(cacheDirectory: URL) async -> [ConnectedIPodState] {
+        let usbDevices = await probeUSBIPods()
+        let mountedRoots = Self.findMountedIPodVolumes()
+
+        var results: [ConnectedIPodState] = []
+        var matchedUSBIndices = Set<Int>()
+
+        for volURL in mountedRoots {
+            // 优先匹配 USB 列表中的首台未绑定设备（通常同时只插一台 iPod）
+            var matchedUSB: USBIPodPresence? = nil
+            if let idx = usbDevices.indices.first(where: { !matchedUSBIndices.contains($0) }) {
+                matchedUSB = usbDevices[idx]
+                matchedUSBIndices.insert(idx)
+            }
+            if let state = await loadMountedIPod(
+                mountURL: volURL,
+                usbPresence: matchedUSB,
+                cacheDirectory: cacheDirectory
+            ) {
+                results.append(state)
+            }
+        }
+
+        // 对于 USB 已接入但磁盘卷未挂载的 iPod（例如尚未开启「启用磁盘用途」的 iPod nano 5G）
+        for (idx, usb) in usbDevices.enumerated() where !matchedUSBIndices.contains(idx) {
+            let device = usb.matchedDevice
+            let idStr = usb.firewireGuid.isEmpty ? "usb-\(usb.usbProductId)" : "usb-\(usb.firewireGuid)"
+            results.append(
+                ConnectedIPodState(
+                    id: idStr,
+                    mountURL: nil,
+                    volumeName: device.name,
+                    recognizedDevice: device,
+                    modelDisplayName: device.name,
+                    serialNumber: usb.serialNumber,
+                    firewireGuid: usb.firewireGuid,
+                    firmwareVersion: usb.firmwareVersion,
+                    volumeFormat: usb.volumeFormat,
+                    usbProductId: usb.usbProductId,
+                    totalCapacityBytes: 0,
+                    availableCapacityBytes: 0,
+                    canWriteDatabase: false,
+                    tracks: []
+                )
+            )
+        }
+
+        return results
+    }
+
+    // MARK: - 4. 加载指定挂载路径的 iPod 设备信息、歌曲列表与封面
+
+    public func loadMountedIPod(
+        mountURL: URL,
+        usbPresence: USBIPodPresence? = nil,
+        cacheDirectory: URL
+    ) async -> ConnectedIPodState? {
+        guard let helper = locator.gpodHelperURL else { return nil }
+        let artCacheDir = cacheDirectory.appendingPathComponent("DeviceArtwork", isDirectory: true)
+        try? FileManager.default.createDirectory(at: artCacheDir, withIntermediateDirectories: true)
+
+        guard let data = try? await runProcess(
+            executableURL: helper,
+            arguments: ["list", "--mount", mountURL.path, "--art-cache", artCacheDir.path]
+        ),
+        let payload = try? JSONDecoder().decode(GpodListPayload.self, from: data) else {
+            return nil
+        }
+
+        let matchedID: String = USBIPodPresence.deviceID(forLibgpodGeneration: payload.device.generationEnum)
+            ?? usbPresence?.matchedDeviceID
+            ?? "ipod-5g-video"
+        let recognized = IPodCatalog.allDevices.first { $0.id == matchedID } ?? IPodCatalog.defaultDevice
+
+        let volValues = try? mountURL.resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityKey, .volumeNameKey])
+        let totalBytes = Int64(volValues?.volumeTotalCapacity ?? 0)
+        let availBytes = Int64(volValues?.volumeAvailableCapacity ?? 0)
+        let volName = volValues?.volumeName ?? mountURL.lastPathComponent
+
+        let serial = !payload.device.serialNumber.isEmpty ? payload.device.serialNumber : (usbPresence?.serialNumber ?? "")
+        let guid = !payload.device.firewireGuid.isEmpty ? payload.device.firewireGuid : (usbPresence?.firewireGuid ?? "")
+        let fw = !payload.device.firmwareVersion.isEmpty ? payload.device.firmwareVersion : (usbPresence?.firmwareVersion ?? "")
+        let modelDisplay: String = {
+            if !payload.device.generationName.isEmpty && payload.device.generationName != "Unknown" {
+                return payload.device.generationName
+            }
+            return recognized.name
+        }()
+
+        let tracks: [IPodLibraryTrack] = payload.tracks.map { raw in
+            let audioURL = raw.audioPath.isEmpty ? nil : URL(fileURLWithPath: raw.audioPath)
+            let artworkURL = raw.artworkPath.isEmpty ? nil : URL(fileURLWithPath: raw.artworkPath)
+            return IPodLibraryTrack(
+                trackID: raw.id,
+                dbid: raw.dbid,
+                title: raw.title,
+                artist: raw.artist,
+                album: raw.album,
+                genre: raw.genre,
+                filetype: raw.filetype,
+                durationSeconds: Double(raw.durationMs) / 1000.0,
+                bitrateKbps: raw.bitrate,
+                sampleRate: raw.samplerate,
+                sizeBytes: Int64(raw.sizeBytes),
+                trackNumber: raw.trackNr,
+                year: raw.year,
+                audioURL: audioURL,
+                artworkURL: artworkURL
+            )
+        }
+
+        return ConnectedIPodState(
+            id: "mount-\(mountURL.path)",
+            mountURL: mountURL,
+            volumeName: volName,
+            recognizedDevice: recognized,
+            modelDisplayName: modelDisplay,
+            serialNumber: serial,
+            firewireGuid: guid,
+            firmwareVersion: fw,
+            volumeFormat: usbPresence?.volumeFormat ?? "",
+            usbProductId: usbPresence?.usbProductId,
+            totalCapacityBytes: totalBytes,
+            availableCapacityBytes: availBytes,
+            canWriteDatabase: payload.device.canWriteDatabase,
+            tracks: tracks
+        )
+    }
+
+    // MARK: - 5. 批量直接导入到 iPod（不兼容歌曲自动转换到缓存目录后导入，可选同时保存一份到 Mac）
+
+    public func importTracksToIPod(
+        sources: [AudioTrack],
+        connected: ConnectedIPodState,
+        config: ConversionConfig,
+        converter: AudioConverterService,
+        probe: MediaProbeService,
+        onStatus: @escaping @Sendable (String, Double) -> Void
+    ) async throws -> IPodImportSummary {
+        guard let mountURL = connected.mountURL else {
+            throw IPodSyncError.deviceNotMounted
+        }
+        guard let helper = locator.gpodHelperURL else {
+            throw IPodSyncError.gpodHelperNotFound
+        }
+        guard !sources.isEmpty else {
+            throw IPodSyncError.noValidTracksToImport
+        }
+
+        let fm = FileManager.default
+        let batchCacheDir = config.cacheDirectory
+            .appendingPathComponent("ImportBatch-\(UUID().uuidString)", isDirectory: true)
+        let backupDir = config.cacheDirectory
+            .appendingPathComponent("DBBackups", isDirectory: true)
+        try fm.createDirectory(at: batchCacheDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: backupDir, withIntermediateDirectories: true)
+
+        defer {
+            // 同步结束后清理临时批次缓存，释放磁盘空间
+            try? fm.removeItem(at: batchCacheDir)
+        }
+
+        let device = connected.recognizedDevice
+        var sanitizedConfig = config
+        sanitizedConfig.sanitize(for: device, adaptArtworkMode: false)
+
+        var preparedEntries: [PreparedImportEntry] = []
+        var directCount = 0
+        var transcodedCount = 0
+        var savedToMacCount = 0
+        var failedCount = 0
+        var errorMessages: [String] = []
+
+        let total = sources.count
+
+        // 阶段 1：准备每首歌（兼容直传 / 不兼容自动转码到缓存目录 + 提取封面 + 可选保存副本到 Mac）
+        for (idx, sourceTrack) in sources.enumerated() {
+            try Task.checkCancellation()
+            let baseProgress = Double(idx) / Double(total) * 0.65
+
+            // 确保有完整元数据
+            let meta: AudioMetadata
+            if let existing = sourceTrack.metadata {
+                meta = existing
+            } else if let probed = try? await probe.probe(url: sourceTrack.sourceURL) {
+                meta = probed
+            } else {
+                failedCount += 1
+                errorMessages.append("无法读取音轨参数：\(sourceTrack.displayTitle)")
+                continue
+            }
+
+            let hydratedTrack = AudioTrack(
+                id: sourceTrack.id,
+                sourceURL: sourceTrack.sourceURL,
+                relativeSubpath: sourceTrack.relativeSubpath,
+                metadata: meta,
+                artworkData: sourceTrack.artworkData,
+                state: sourceTrack.state
+            )
+
+            let isCompatible = hydratedTrack.compatibility(for: device).isDirectlyCompatible
+            let shouldDirectCopy = isCompatible && sanitizedConfig.copyCompatibleDirectly
+
+            let finalAudioURL: URL
+            let finalMeta: AudioMetadata
+
+            if shouldDirectCopy {
+                onStatus("准备直传：\(hydratedTrack.displayTitle) (\(idx + 1)/\(total))", baseProgress)
+                finalAudioURL = hydratedTrack.sourceURL
+                finalMeta = meta
+                directCount += 1
+
+                if sanitizedConfig.alsoSaveCopyToMac {
+                    if Self.saveCopyToMac(audioURL: finalAudioURL, relativeSubpath: hydratedTrack.relativeSubpath, config: sanitizedConfig) {
+                        savedToMacCount += 1
+                    }
+                }
+            } else {
+                onStatus("正在转换为 \(sanitizedConfig.targetSummary)：\(hydratedTrack.displayTitle) (\(idx + 1)/\(total))", baseProgress)
+                var transcodeConfig = sanitizedConfig
+                transcodeConfig.outputDirectory = batchCacheDir
+                transcodeConfig.copyCompatibleDirectly = false
+                transcodeConfig.preserveFolderStructure = false
+
+                do {
+                    let result = try await converter.convert(
+                        track: hydratedTrack,
+                        device: device,
+                        config: transcodeConfig
+                    ) { trackProg in
+                        let overall = (Double(idx) + trackProg) / Double(total) * 0.65
+                        onStatus("正在转换 (\(idx + 1)/\(total))：\(hydratedTrack.displayTitle)", overall)
+                    }
+                    finalAudioURL = result.outputURL
+                    finalMeta = (try? await probe.probe(url: result.outputURL)) ?? meta
+                    transcodedCount += 1
+
+                    if sanitizedConfig.alsoSaveCopyToMac {
+                        if Self.saveCopyToMac(audioURL: finalAudioURL, relativeSubpath: hydratedTrack.relativeSubpath, config: sanitizedConfig) {
+                            savedToMacCount += 1
+                        }
+                    }
+                } catch {
+                    failedCount += 1
+                    errorMessages.append("转码失败 \(hydratedTrack.displayTitle)：\(error.localizedDescription)")
+                    continue
+                }
+            }
+
+            // 为支持彩屏封面的 iPod 提取规范化封面 JPEG，供 libgpod 写入 ArtworkDB/.ithmb
+            var coverPath: String = ""
+            if device.supportsArtwork && sanitizedConfig.artworkMode != .stripArtwork && meta.hasArtwork {
+                let maxDim = min(device.maxArtworkDimension ?? 300, 500)
+                if let jpegData = await probe.extractArtworkThumbnail(url: hydratedTrack.sourceURL, maxDimension: maxDim) {
+                    let coverURL = batchCacheDir.appendingPathComponent("cover_\(idx).jpg")
+                    if (try? jpegData.write(to: coverURL)) != nil {
+                        coverPath = coverURL.path
+                    }
+                }
+            }
+
+            preparedEntries.append(
+                PreparedImportEntry(
+                    audioPath: finalAudioURL.path,
+                    artworkPath: coverPath,
+                    title: meta.title.isEmpty ? hydratedTrack.displayTitle : meta.title,
+                    artist: meta.artist,
+                    album: meta.album,
+                    albumArtist: meta.albumArtist,
+                    genre: meta.genre,
+                    filetype: Self.ipodFileTypeDescription(for: finalAudioURL, codec: finalMeta.codecName),
+                    durationMs: Int((finalMeta.durationSeconds * 1000.0).rounded()),
+                    bitrateKbps: finalMeta.bitrateKbps ?? sanitizedConfig.bitrateKbps,
+                    sampleRate: finalMeta.sampleRate > 0 ? finalMeta.sampleRate : sanitizedConfig.sampleRate,
+                    sizeBytes: finalMeta.fileSizeBytes > 0 ? finalMeta.fileSizeBytes : Self.fileSize(at: finalAudioURL),
+                    trackNumber: meta.trackNumber ?? 0,
+                    discNumber: meta.discNumber ?? 0,
+                    year: meta.year ?? 0
+                )
+            )
+        }
+
+        guard !preparedEntries.isEmpty else {
+            return IPodImportSummary(
+                directImportedCount: 0,
+                transcodedImportedCount: 0,
+                savedToMacCount: savedToMacCount,
+                failedCount: failedCount,
+                errorMessages: errorMessages
+            )
+        }
+
+        // 阶段 2：生成 GKeyFile (.ini) 清单并调用 ipodtune-gpod import 写入 iPod 曲库、ArtworkDB 与 SQLite/hash72
+        onStatus("正在写入 iPod 曲库与封面数据库…", 0.70)
+        let specURL = batchCacheDir.appendingPathComponent("import_spec.ini")
+        let iniContent = Self.buildGKeyFileContent(entries: preparedEntries)
+        try iniContent.write(to: specURL, atomically: true, encoding: .utf8)
+
+        try await runImportHelper(
+            helperURL: helper,
+            mountURL: mountURL,
+            specURL: specURL,
+            backupDir: backupDir,
+            onProgress: { current, totalCount in
+                let ratio = 0.70 + (Double(current) / Double(max(1, totalCount))) * 0.28
+                onStatus("正在写入 iPod 设备 (\(current)/\(totalCount))…", ratio)
+            }
+        )
+
+        onStatus("导入完成，正在刷新设备曲库…", 1.0)
+        return IPodImportSummary(
+            directImportedCount: directCount,
+            transcodedImportedCount: transcodedCount,
+            savedToMacCount: savedToMacCount,
+            failedCount: failedCount,
+            errorMessages: errorMessages
+        )
+    }
+
+    // MARK: - Helpers
+
+    public static func findMountedIPodVolumes() -> [URL] {
+        let fm = FileManager.default
+        let volumesRoot = URL(fileURLWithPath: "/Volumes", isDirectory: true)
+        guard let entries = try? fm.contentsOfDirectory(
+            at: volumesRoot,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return []
+        }
+
+        return entries.filter { vol in
+            var isDir: ObjCBool = false
+            let controlPath = vol.appendingPathComponent("iPod_Control").path
+            return fm.fileExists(atPath: controlPath, isDirectory: &isDir) && isDir.boolValue
+        }
+    }
+
+    private static func saveCopyToMac(audioURL: URL, relativeSubpath: String?, config: ConversionConfig) -> Bool {
+        let fm = FileManager.default
+        var targetDir = config.outputDirectory
+        if config.preserveFolderStructure, let sub = relativeSubpath, !sub.isEmpty {
+            targetDir = targetDir.appendingPathComponent(sub, isDirectory: true)
+        }
+        do {
+            try fm.createDirectory(at: targetDir, withIntermediateDirectories: true)
+            let dst = targetDir.appendingPathComponent(audioURL.lastPathComponent)
+            if fm.fileExists(atPath: dst.path) {
+                try fm.removeItem(at: dst)
+            }
+            try fm.copyItem(at: audioURL, to: dst)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private static func ipodFileTypeDescription(for url: URL, codec: String) -> String {
+        let c = codec.lowercased()
+        let ext = url.pathExtension.lowercased()
+        if c == "alac" { return "Apple Lossless audio file" }
+        if c == "aac" || ext == "m4a" { return "AAC audio file" }
+        if c == "mp3" || ext == "mp3" { return "MPEG audio file" }
+        if ext == "aiff" || ext == "aif" { return "AIFF audio file" }
+        if ext == "wav" { return "WAV audio file" }
+        return "AAC audio file"
+    }
+
+    private static func fileSize(at url: URL) -> Int64 {
+        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        return (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+    }
+
+    private static func escapeGKeyValue(_ raw: String) -> String {
+        raw
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+    }
+
+    private static func buildGKeyFileContent(entries: [PreparedImportEntry]) -> String {
+        var lines: [String] = []
+        for (i, e) in entries.enumerated() {
+            lines.append("[track_\(i)]")
+            lines.append("audio_path=\(escapeGKeyValue(e.audioPath))")
+            lines.append("artwork_path=\(escapeGKeyValue(e.artworkPath))")
+            lines.append("title=\(escapeGKeyValue(e.title))")
+            lines.append("artist=\(escapeGKeyValue(e.artist))")
+            lines.append("album=\(escapeGKeyValue(e.album))")
+            lines.append("album_artist=\(escapeGKeyValue(e.albumArtist))")
+            lines.append("genre=\(escapeGKeyValue(e.genre))")
+            lines.append("filetype=\(escapeGKeyValue(e.filetype))")
+            lines.append("duration_ms=\(e.durationMs)")
+            lines.append("bitrate=\(e.bitrateKbps)")
+            lines.append("samplerate=\(e.sampleRate)")
+            lines.append("size_bytes=\(e.sizeBytes)")
+            lines.append("track_nr=\(e.trackNumber)")
+            lines.append("cd_nr=\(e.discNumber)")
+            lines.append("year=\(e.year)")
+            lines.append("")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private func runProcess(executableURL: URL, arguments: [String]) async throws -> Data {
+        try await withCheckedThrowingContinuation { continuation in
+            let process = Process()
+            process.executableURL = executableURL
+            process.arguments = arguments
+
+            let stdout = Pipe()
+            let stderr = Pipe()
+            process.standardOutput = stdout
+            process.standardError = stderr
+
+            process.terminationHandler = { proc in
+                let outData = stdout.fileHandleForReading.readDataToEndOfFile()
+                if proc.terminationStatus == 0 {
+                    continuation.resume(returning: outData)
+                } else {
+                    let errData = stderr.fileHandleForReading.readDataToEndOfFile()
+                    let errStr = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                        ?? "退出码 \(proc.terminationStatus)"
+                    continuation.resume(throwing: IPodSyncError.helperFailed(errStr))
+                }
+            }
+
+            do {
+                try process.run()
+            } catch {
+                continuation.resume(throwing: IPodSyncError.helperFailed(error.localizedDescription))
+            }
+        }
+    }
+
+    private func runImportHelper(
+        helperURL: URL,
+        mountURL: URL,
+        specURL: URL,
+        backupDir: URL,
+        onProgress: @escaping @Sendable (Int, Int) -> Void
+    ) async throws {
+        try await withCheckedThrowingContinuation { continuation in
+            let process = Process()
+            process.executableURL = helperURL
+            process.arguments = [
+                "import",
+                "--mount", mountURL.path,
+                "--spec", specURL.path,
+                "--backup-dir", backupDir.path
+            ]
+
+            let stdout = Pipe()
+            let stderr = Pipe()
+            process.standardOutput = stdout
+            process.standardError = stderr
+
+            let acc = ImportProgressAccumulator(onProgress: onProgress)
+            stdout.fileHandleForReading.readabilityHandler = { handle in
+                let chunk = handle.availableData
+                guard !chunk.isEmpty else { return }
+                acc.append(chunk)
+            }
+
+            process.terminationHandler = { proc in
+                stdout.fileHandleForReading.readabilityHandler = nil
+                if proc.terminationStatus == 0 {
+                    continuation.resume(returning: ())
+                } else {
+                    let errData = stderr.fileHandleForReading.readDataToEndOfFile()
+                    let errStr = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                        ?? "写入 iPod 失败 (退出码 \(proc.terminationStatus))"
+                    continuation.resume(throwing: IPodSyncError.helperFailed(errStr))
+                }
+            }
+
+            do {
+                try process.run()
+            } catch {
+                stdout.fileHandleForReading.readabilityHandler = nil
+                continuation.resume(throwing: IPodSyncError.helperFailed(error.localizedDescription))
+            }
+        }
+    }
+}
+
+private struct PreparedImportEntry {
+    let audioPath: String
+    let artworkPath: String
+    let title: String
+    let artist: String
+    let album: String
+    let albumArtist: String
+    let genre: String
+    let filetype: String
+    let durationMs: Int
+    let bitrateKbps: Int
+    let sampleRate: Int
+    let sizeBytes: Int64
+    let trackNumber: Int
+    let discNumber: Int
+    let year: Int
+}
+
+private struct GpodListPayload: Decodable {
+    let device: GpodDeviceInfoDTO
+    let tracks: [GpodTrackDTO]
+}
+
+private struct GpodDeviceInfoDTO: Decodable {
+    let generationEnum: Int
+    let generationName: String
+    let modelName: String
+    let modelNumber: String
+    let capacityGB: Double
+    let supportsArtwork: Bool
+    let checksumType: Int
+    let canWriteDatabase: Bool
+    let serialNumber: String
+    let firewireGuid: String
+    let firmwareVersion: String
+}
+
+private struct GpodTrackDTO: Decodable {
+    let id: Int
+    let dbid: String
+    let title: String
+    let artist: String
+    let album: String
+    let genre: String
+    let filetype: String
+    let durationMs: Int
+    let bitrate: Int
+    let samplerate: Int
+    let sizeBytes: Int
+    let trackNr: Int
+    let year: Int
+    let audioPath: String
+    let artworkPath: String
+}
+
+private final class ImportProgressAccumulator: @unchecked Sendable {
+    private let lock = NSLock()
+    private var buffer = Data()
+    private let onProgress: @Sendable (Int, Int) -> Void
+
+    init(onProgress: @escaping @Sendable (Int, Int) -> Void) {
+        self.onProgress = onProgress
+    }
+
+    func append(_ data: Data) {
+        lock.lock()
+        defer { lock.unlock() }
+        buffer.append(data)
+        guard let text = String(data: buffer, encoding: .utf8) else { return }
+        let lines = text.components(separatedBy: .newlines)
+        if lines.count <= 1 { return }
+        buffer = Data((lines.last ?? "").utf8)
+
+        for line in lines.dropLast() {
+            if line.hasPrefix("PROGRESS ") {
+                let parts = line.split(separator: " ")
+                if parts.count == 3, let cur = Int(parts[1]), let tot = Int(parts[2]) {
+                    onProgress(cur, tot)
+                }
+            }
+        }
+    }
+}

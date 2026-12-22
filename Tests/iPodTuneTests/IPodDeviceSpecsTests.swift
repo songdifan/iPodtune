@@ -3,7 +3,7 @@ import XCTest
 
 final class IPodDeviceSpecsTests: XCTestCase {
     func testCatalogCoversAll20ModelsFrom2001To2019() {
-        XCTAssertEqual(IPodCatalog.allDevices.count, 21)
+        XCTAssertEqual(IPodCatalog.allDevices.count, 22)
         let ids = Set(IPodCatalog.allDevices.map(\.id))
         XCTAssertEqual(ids.count, IPodCatalog.allDevices.count, "所有 iPod 机型 ID 必须唯一")
 
@@ -14,6 +14,8 @@ final class IPodDeviceSpecsTests: XCTestCase {
         XCTAssertNotNil(IPodCatalog.allDevices.first { $0.id == "ipod-4g-clickwheel" })
         XCTAssertNotNil(IPodCatalog.allDevices.first { $0.id == "ipod-4g-photo" })
         XCTAssertNotNil(IPodCatalog.allDevices.first { $0.id == "ipod-mini-1g" })
+        XCTAssertNotNil(IPodCatalog.allDevices.first { $0.id == "ipod-nano-4g" })
+        XCTAssertNotNil(IPodCatalog.allDevices.first { $0.id == "ipod-nano-5g" })
         XCTAssertNotNil(IPodCatalog.allDevices.first { $0.id == "ipod-shuffle-1g" })
         XCTAssertNotNil(IPodCatalog.allDevices.first { $0.id == "ipod-touch-7g" })
     }

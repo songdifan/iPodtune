@@ -5,6 +5,11 @@ public struct AudioMetadata: Codable, Hashable, Sendable {
     public var title: String
     public var artist: String
     public var album: String
+    public var albumArtist: String
+    public var genre: String
+    public var trackNumber: Int?
+    public var discNumber: Int?
+    public var year: Int?
     public var codecName: String
     public var sampleRate: Int
     public var bitDepth: Int?
@@ -18,6 +23,11 @@ public struct AudioMetadata: Codable, Hashable, Sendable {
         title: String,
         artist: String = "",
         album: String = "",
+        albumArtist: String = "",
+        genre: String = "",
+        trackNumber: Int? = nil,
+        discNumber: Int? = nil,
+        year: Int? = nil,
         codecName: String,
         sampleRate: Int,
         bitDepth: Int? = nil,
@@ -30,6 +40,11 @@ public struct AudioMetadata: Codable, Hashable, Sendable {
         self.title = title
         self.artist = artist
         self.album = album
+        self.albumArtist = albumArtist
+        self.genre = genre
+        self.trackNumber = trackNumber
+        self.discNumber = discNumber
+        self.year = year
         self.codecName = codecName
         self.sampleRate = sampleRate
         self.bitDepth = bitDepth

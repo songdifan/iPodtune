@@ -39,7 +39,7 @@ public enum ArtworkHandlingMode: String, CaseIterable, Identifiable, Codable, Se
     public var id: String { rawValue }
 }
 
-/// 完整转码配置
+/// 完整转码与存储配置
 public struct ConversionConfig: Equatable, Codable, Sendable {
     public var format: OutputAudioFormat
     public var bitrateKbps: Int
@@ -49,8 +49,22 @@ public struct ConversionConfig: Equatable, Codable, Sendable {
     public var copyCompatibleDirectly: Bool
     public var preserveFolderStructure: Bool
     public var importToAppleMusic: Bool
+    public var alsoSaveCopyToMac: Bool
     public var outputDirectory: URL
+    public var cacheDirectory: URL
     public var maxConcurrentJobs: Int
+
+    public static var defaultOutputDirectory: URL {
+        FileManager.default.urls(for: .musicDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("iPodTune Exports", isDirectory: true)
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Music/iPodTune Exports", isDirectory: true)
+    }
+
+    public static var defaultCacheDirectory: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("iPodTune", isDirectory: true)
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Caches/iPodTune", isDirectory: true)
+    }
 
     public init(
         format: OutputAudioFormat = .alac,
@@ -61,9 +75,9 @@ public struct ConversionConfig: Equatable, Codable, Sendable {
         copyCompatibleDirectly: Bool = true,
         preserveFolderStructure: Bool = true,
         importToAppleMusic: Bool = false,
-        outputDirectory: URL = FileManager.default.urls(for: .musicDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("iPodTune Exports", isDirectory: true)
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Music/iPodTune Exports", isDirectory: true),
+        alsoSaveCopyToMac: Bool = false,
+        outputDirectory: URL = ConversionConfig.defaultOutputDirectory,
+        cacheDirectory: URL = ConversionConfig.defaultCacheDirectory,
         maxConcurrentJobs: Int = max(2, min(4, ProcessInfo.processInfo.activeProcessorCount))
     ) {
         self.format = format
@@ -74,8 +88,99 @@ public struct ConversionConfig: Equatable, Codable, Sendable {
         self.copyCompatibleDirectly = copyCompatibleDirectly
         self.preserveFolderStructure = preserveFolderStructure
         self.importToAppleMusic = importToAppleMusic
+        self.alsoSaveCopyToMac = alsoSaveCopyToMac
         self.outputDirectory = outputDirectory
+        self.cacheDirectory = cacheDirectory
         self.maxConcurrentJobs = maxConcurrentJobs
+    }
+
+    // MARK: - UserDefaults 持久化
+
+    private enum PrefKeys {
+        static let outputDir = "iPodTune.outputDirectory"
+        static let cacheDir = "iPodTune.cacheDirectory"
+        static let alsoSaveCopyToMac = "iPodTune.alsoSaveCopyToMac"
+        static let preserveFolder = "iPodTune.preserveFolderStructure"
+        static let copyCompatible = "iPodTune.copyCompatibleDirectly"
+    }
+
+    public static func loadSaved(defaults: UserDefaults = .standard) -> ConversionConfig {
+        var cfg = ConversionConfig()
+        if let outPath = defaults.string(forKey: PrefKeys.outputDir), !outPath.isEmpty {
+            cfg.outputDirectory = URL(fileURLWithPath: outPath, isDirectory: true)
+        }
+        if let cachePath = defaults.string(forKey: PrefKeys.cacheDir), !cachePath.isEmpty {
+            cfg.cacheDirectory = URL(fileURLWithPath: cachePath, isDirectory: true)
+        }
+        if defaults.object(forKey: PrefKeys.alsoSaveCopyToMac) != nil {
+            cfg.alsoSaveCopyToMac = defaults.bool(forKey: PrefKeys.alsoSaveCopyToMac)
+        }
+        if defaults.object(forKey: PrefKeys.preserveFolder) != nil {
+            cfg.preserveFolderStructure = defaults.bool(forKey: PrefKeys.preserveFolder)
+        }
+        if defaults.object(forKey: PrefKeys.copyCompatible) != nil {
+            cfg.copyCompatibleDirectly = defaults.bool(forKey: PrefKeys.copyCompatible)
+        }
+        return cfg
+    }
+
+    public func savePreferences(defaults: UserDefaults = .standard) {
+        defaults.set(outputDirectory.path, forKey: PrefKeys.outputDir)
+        defaults.set(cacheDirectory.path, forKey: PrefKeys.cacheDir)
+        defaults.set(alsoSaveCopyToMac, forKey: PrefKeys.alsoSaveCopyToMac)
+        defaults.set(preserveFolderStructure, forKey: PrefKeys.preserveFolder)
+        defaults.set(copyCompatibleDirectly, forKey: PrefKeys.copyCompatible)
+    }
+
+    // MARK: - 缓存目录统计与清理
+
+    public static func directorySizeBytes(at url: URL) -> Int64 {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: url.path) else { return 0 }
+        var total: Int64 = 0
+        if let enumerator = fm.enumerator(
+            at: url,
+            includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            for case let fileURL as URL in enumerator {
+                if let vals = try? fileURL.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
+                   vals.isRegularFile == true,
+                   let sz = vals.fileSize {
+                    total += Int64(sz)
+                }
+            }
+        }
+        return total
+    }
+
+    public static func availableVolumeSpaceBytes(for url: URL) -> Int64? {
+        var checkURL = url
+        let fm = FileManager.default
+        while !fm.fileExists(atPath: checkURL.path) {
+            let parent = checkURL.deletingLastPathComponent()
+            if parent.path == checkURL.path { break }
+            checkURL = parent
+        }
+        let values = try? checkURL.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
+        if let important = values?.volumeAvailableCapacityForImportantUsage, important > 0 {
+            return important
+        }
+        if let cap = values?.volumeAvailableCapacity {
+            return Int64(cap)
+        }
+        return nil
+    }
+
+    public static func clearCacheDirectory(at url: URL) throws {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: url.path) else { return }
+        let items = try fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)
+        for item in items {
+            // 保留 DBBackups 目录下的数据库安全备份，其余临时缓存全部清理
+            if item.lastPathComponent == "DBBackups" { continue }
+            try? fm.removeItem(at: item)
+        }
     }
 
     /// 当用户切换 iPod 机型时，自动将所有参数校正到该机型官方安全范围内，并返回人类可读的调整提示

@@ -1,0 +1,284 @@
+import Foundation
+
+/// USB 层探测到的物理 iPod 设备（即便尚未挂载磁盘卷也可精准识别型号与固件信息）
+public struct USBIPodPresence: Codable, Hashable, Sendable {
+    public let usbProductId: Int
+    public let usbSerial: String
+    public let serialNumber: String
+    public let firewireGuid: String
+    public let firmwareVersion: String
+    public let volumeFormat: String
+    public let familyId: Int
+    public let updaterFamilyId: Int
+    public let sysInfoXmlPath: String
+
+    public init(
+        usbProductId: Int,
+        usbSerial: String = "",
+        serialNumber: String = "",
+        firewireGuid: String = "",
+        firmwareVersion: String = "",
+        volumeFormat: String = "",
+        familyId: Int = -1,
+        updaterFamilyId: Int = -1,
+        sysInfoXmlPath: String = ""
+    ) {
+        self.usbProductId = usbProductId
+        self.usbSerial = usbSerial
+        self.serialNumber = serialNumber
+        self.firewireGuid = firewireGuid
+        self.firmwareVersion = firmwareVersion
+        self.volumeFormat = volumeFormat
+        self.familyId = familyId
+        self.updaterFamilyId = updaterFamilyId
+        self.sysInfoXmlPath = sysInfoXmlPath
+    }
+
+    /// 根据 USB Product ID 与固件信息精确映射到 IPodCatalog 机型 ID
+    public var matchedDeviceID: String {
+        Self.deviceID(forUSBProductId: usbProductId)
+    }
+
+    public var matchedDevice: IPodDevice {
+        IPodCatalog.allDevices.first { $0.id == matchedDeviceID } ?? IPodCatalog.defaultDevice
+    }
+
+    public static func deviceID(forUSBProductId pid: Int) -> String {
+        switch pid {
+        case 0x1201, 0x1202: return "ipod-3g-dock"
+        case 0x1203: return "ipod-4g-clickwheel"
+        case 0x1204: return "ipod-4g-photo"
+        case 0x1205: return "ipod-mini-2g"
+        case 0x1209: return "ipod-5g-video"
+        case 0x120A: return "ipod-nano-1g"
+        case 0x1260: return "ipod-nano-2g"
+        case 0x1261: return "ipod-classic-6g-7g"
+        case 0x1262: return "ipod-nano-3g"
+        case 0x1263: return "ipod-nano-4g"
+        case 0x1265: return "ipod-nano-5g"
+        case 0x1266: return "ipod-nano-6g"
+        case 0x1267: return "ipod-nano-7g"
+        case 0x1300: return "ipod-shuffle-1g"
+        case 0x1301: return "ipod-shuffle-2g"
+        case 0x1302, 0x1303: return "ipod-shuffle-3g-4g"
+        case 0x1291, 0x1293, 0x1299, 0x129E: return "ipod-touch-1g-4g"
+        case 0x12AA: return "ipod-touch-5g-6g"
+        case 0x12AB: return "ipod-touch-7g"
+        default: return "ipod-5g-video"
+        }
+    }
+
+    /// 将 libgpod Itdb_IpodGeneration 枚举值映射回 IPodCatalog 机型 ID
+    public static func deviceID(forLibgpodGeneration gen: Int) -> String? {
+        switch gen {
+        case 1: return "ipod-1g-scroll"
+        case 2: return "ipod-2g-touchwheel"
+        case 3: return "ipod-3g-dock"
+        case 4: return "ipod-4g-clickwheel"
+        case 5: return "ipod-4g-photo"
+        case 7: return "ipod-mini-1g"
+        case 8: return "ipod-mini-2g"
+        case 9: return "ipod-shuffle-1g"
+        case 10: return "ipod-shuffle-2g"
+        case 11, 22: return "ipod-shuffle-3g-4g"
+        case 12: return "ipod-nano-1g"
+        case 13: return "ipod-nano-2g"
+        case 14: return "ipod-nano-3g"
+        case 15: return "ipod-nano-4g"
+        case 16, 17: return "ipod-5g-video"
+        case 18, 19, 26: return "ipod-classic-6g-7g"
+        case 27: return "ipod-nano-5g"
+        case 32: return "ipod-nano-6g"
+        case 20, 23, 28, 31: return "ipod-touch-1g-4g"
+        default: return nil
+        }
+    }
+}
+
+/// iPod 设备内部曲库中的单首歌曲
+public struct IPodLibraryTrack: Identifiable, Hashable, Sendable {
+    public let id: UUID
+    public let trackID: Int
+    public let dbid: String
+    public let title: String
+    public let artist: String
+    public let album: String
+    public let genre: String
+    public let filetype: String
+    public let durationSeconds: Double
+    public let bitrateKbps: Int
+    public let sampleRate: Int
+    public let sizeBytes: Int64
+    public let trackNumber: Int
+    public let year: Int
+    public let audioURL: URL?
+    public let artworkURL: URL?
+
+    public init(
+        id: UUID = UUID(),
+        trackID: Int,
+        dbid: String,
+        title: String,
+        artist: String,
+        album: String,
+        genre: String = "",
+        filetype: String = "",
+        durationSeconds: Double,
+        bitrateKbps: Int,
+        sampleRate: Int,
+        sizeBytes: Int64,
+        trackNumber: Int = 0,
+        year: Int = 0,
+        audioURL: URL?,
+        artworkURL: URL?
+    ) {
+        self.id = id
+        self.trackID = trackID
+        self.dbid = dbid
+        self.title = title
+        self.artist = artist
+        self.album = album
+        self.genre = genre
+        self.filetype = filetype
+        self.durationSeconds = durationSeconds
+        self.bitrateKbps = bitrateKbps
+        self.sampleRate = sampleRate
+        self.sizeBytes = sizeBytes
+        self.trackNumber = trackNumber
+        self.year = year
+        self.audioURL = audioURL
+        self.artworkURL = artworkURL
+    }
+
+    public var displayTitle: String {
+        title.isEmpty ? (audioURL?.deletingPathExtension().lastPathComponent ?? "未知歌曲") : title
+    }
+
+    public var displayArtistAlbum: String {
+        let parts = [artist, album].filter { !$0.isEmpty }
+        return parts.isEmpty ? "未知艺术家" : parts.joined(separator: " — ")
+    }
+
+    public var formattedDuration: String {
+        guard durationSeconds > 0 else { return "--:--" }
+        let total = Int(durationSeconds.rounded())
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+
+    public var formattedTechSummary: String {
+        var parts: [String] = []
+        let ext = audioURL?.pathExtension.uppercased() ?? ""
+        if !filetype.isEmpty {
+            if filetype.localizedCaseInsensitiveContains("Lossless") {
+                parts.append("ALAC")
+            } else if filetype.localizedCaseInsensitiveContains("AAC") {
+                parts.append("AAC")
+            } else if filetype.localizedCaseInsensitiveContains("MPEG") || ext == "MP3" {
+                parts.append("MP3")
+            } else if filetype.localizedCaseInsensitiveContains("AIFF") {
+                parts.append("AIFF")
+            } else if filetype.localizedCaseInsensitiveContains("WAV") {
+                parts.append("WAV")
+            } else {
+                parts.append(ext.isEmpty ? filetype : ext)
+            }
+        } else if !ext.isEmpty {
+            parts.append(ext)
+        }
+        if bitrateKbps > 0 { parts.append("\(bitrateKbps)k") }
+        if sampleRate > 0 {
+            let khz = Double(sampleRate) / 1000.0
+            parts.append(khz.truncatingRemainder(dividingBy: 1) == 0 ? String(format: "%.0fkHz", khz) : String(format: "%.1fkHz", khz))
+        }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// 已接入的实体 iPod 状态（支持「USB 已识别但未挂载磁盘」与「已挂载可读写」两种状态）
+public struct ConnectedIPodState: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let mountURL: URL?
+    public let volumeName: String
+    public let recognizedDevice: IPodDevice
+    public let modelDisplayName: String
+    public let serialNumber: String
+    public let firewireGuid: String
+    public let firmwareVersion: String
+    public let volumeFormat: String
+    public let usbProductId: Int?
+    public let totalCapacityBytes: Int64
+    public let availableCapacityBytes: Int64
+    public let canWriteDatabase: Bool
+    public let tracks: [IPodLibraryTrack]
+
+    public init(
+        id: String,
+        mountURL: URL?,
+        volumeName: String,
+        recognizedDevice: IPodDevice,
+        modelDisplayName: String,
+        serialNumber: String = "",
+        firewireGuid: String = "",
+        firmwareVersion: String = "",
+        volumeFormat: String = "",
+        usbProductId: Int? = nil,
+        totalCapacityBytes: Int64 = 0,
+        availableCapacityBytes: Int64 = 0,
+        canWriteDatabase: Bool = true,
+        tracks: [IPodLibraryTrack] = []
+    ) {
+        self.id = id
+        self.mountURL = mountURL
+        self.volumeName = volumeName
+        self.recognizedDevice = recognizedDevice
+        self.modelDisplayName = modelDisplayName
+        self.serialNumber = serialNumber
+        self.firewireGuid = firewireGuid
+        self.firmwareVersion = firmwareVersion
+        self.volumeFormat = volumeFormat
+        self.usbProductId = usbProductId
+        self.totalCapacityBytes = totalCapacityBytes
+        self.availableCapacityBytes = availableCapacityBytes
+        self.canWriteDatabase = canWriteDatabase
+        self.tracks = tracks
+    }
+
+    public var isMounted: Bool { mountURL != nil }
+
+    public var usedCapacityBytes: Int64 {
+        max(0, totalCapacityBytes - availableCapacityBytes)
+    }
+
+    public var usedCapacityRatio: Double {
+        guard totalCapacityBytes > 0 else { return 0 }
+        return min(1.0, max(0.0, Double(usedCapacityBytes) / Double(totalCapacityBytes)))
+    }
+}
+
+/// 批量导入到 iPod 后的结果摘要
+public struct IPodImportSummary: Identifiable, Sendable {
+    public let id = UUID()
+    public let directImportedCount: Int
+    public let transcodedImportedCount: Int
+    public let savedToMacCount: Int
+    public let failedCount: Int
+    public let errorMessages: [String]
+
+    public init(
+        directImportedCount: Int,
+        transcodedImportedCount: Int,
+        savedToMacCount: Int,
+        failedCount: Int,
+        errorMessages: [String] = []
+    ) {
+        self.directImportedCount = directImportedCount
+        self.transcodedImportedCount = transcodedImportedCount
+        self.savedToMacCount = savedToMacCount
+        self.failedCount = failedCount
+        self.errorMessages = errorMessages
+    }
+
+    public var totalImportedCount: Int {
+        directImportedCount + transcodedImportedCount
+    }
+}

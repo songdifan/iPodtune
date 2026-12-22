@@ -13,39 +13,114 @@ struct ConversionSummary: Identifiable {
     let musicImportError: String?
 }
 
+enum MainWorkspaceMode: String, CaseIterable, Identifiable {
+    case connectedDevice = "已连接 iPod 设备"
+    case localConverter = "本地格式转换"
+
+    var id: String { rawValue }
+}
+
+enum PlaybackSourceKind {
+    case localQueue
+    case deviceLibrary
+}
+
 @MainActor
 @Observable
 final class AppViewModel {
+    // 主视图模式
+    var workspaceMode: MainWorkspaceMode = .localConverter
+
     // 设备与配置
     var selectedDevice: IPodDevice = IPodCatalog.defaultDevice
-    var config: ConversionConfig
+    var config: ConversionConfig {
+        didSet {
+            config.savePreferences()
+            audioPlayer.cacheRootDirectory = config.cacheDirectory
+        }
+    }
     var deviceSearchText: String = ""
 
-    // 队列与状态
+    // 已连接的真实 iPod 设备状态
+    var connectedIPods: [ConnectedIPodState] = []
+    var activeConnectedIPodID: String?
+    var isScanningDevices: Bool = false
+    var isRemountingDevice: Bool = false
+    var deviceTrackSearchText: String = ""
+
+    // 导入到 iPod 弹窗与进度
+    var pendingDeviceImportTracks: [AudioTrack] = []
+    var isShowingDeviceImportSheet: Bool = false
+    var isImportingToDevice: Bool = false
+    var deviceImportStatusText: String = ""
+    var deviceImportProgress: Double = 0
+    var lastDeviceImportSummary: IPodImportSummary?
+    var deviceErrorMessage: String?
+
+    // 缓存统计
+    var cacheSizeBytes: Int64 = 0
+    var cacheVolumeAvailableBytes: Int64?
+
+    // 本地转换队列与状态
     var tracks: [AudioTrack] = []
     var isConverting: Bool = false
     var isShowingFormatMatrix: Bool = false
     var statusNotice: String?
     var lastSummary: ConversionSummary?
 
-    // 工具环境与播放器
+    // 播放器来源追踪
+    var playbackSource: PlaybackSourceKind = .localQueue
+
+    // 工具环境与服务
     let toolLocator: ToolLocator
     let audioPlayer: AudioPlayerService
     private let probeService: MediaProbeService
     private let converterService: AudioConverterService
+    private let syncService: IPodSyncService
     private var conversionTask: Task<Void, Never>?
+    private var deviceImportTask: Task<Void, Never>?
+    private var mountObservers: [NSObjectProtocol] = []
+    private var usbPollTimer: Timer?
 
     init(toolLocator: ToolLocator = ToolLocator()) {
         self.toolLocator = toolLocator
-        self.audioPlayer = AudioPlayerService(locator: toolLocator)
+        var saved = ConversionConfig.loadSaved()
+        saved.sanitize(for: IPodCatalog.defaultDevice, adaptArtworkMode: true)
+        self.config = saved
+        self.audioPlayer = AudioPlayerService(locator: toolLocator, cacheRootDirectory: saved.cacheDirectory)
         self.probeService = MediaProbeService(locator: toolLocator)
         self.converterService = AudioConverterService(locator: toolLocator)
-        var initialConfig = ConversionConfig()
-        initialConfig.sanitize(for: IPodCatalog.defaultDevice, adaptArtworkMode: true)
-        self.config = initialConfig
+        self.syncService = IPodSyncService(locator: toolLocator)
 
         self.audioPlayer.onTrackFinished = { [weak self] in
             self?.playNextTrack()
+        }
+
+        refreshCacheStats()
+        startDeviceMonitoring()
+        Task {
+            await refreshConnectedDevices(autoSelectIfFound: true)
+        }
+    }
+
+    // MARK: - 已连接设备属性
+
+    var activeConnectedIPod: ConnectedIPodState? {
+        if let id = activeConnectedIPodID,
+           let match = connectedIPods.first(where: { $0.id == id }) {
+            return match
+        }
+        return connectedIPods.first
+    }
+
+    var filteredDeviceTracks: [IPodLibraryTrack] {
+        guard let dev = activeConnectedIPod else { return [] }
+        let q = deviceTrackSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return dev.tracks }
+        return dev.tracks.filter {
+            $0.displayTitle.lowercased().contains(q)
+                || $0.artist.lowercased().contains(q)
+                || $0.album.lowercased().contains(q)
         }
     }
 
@@ -92,10 +167,155 @@ final class AppViewModel {
         !isConverting && !tracks.isEmpty && toolLocator.isReady
     }
 
+    // MARK: - 实时监听已接入 iPod（挂载通知 + USB 轻量轮询）
+
+    private func startDeviceMonitoring() {
+        let nc = NSWorkspace.shared.notificationCenter
+        let mountObs = nc.addObserver(forName: NSWorkspace.didMountNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.refreshConnectedDevices(autoSelectIfFound: true)
+            }
+        }
+        let unmountObs = nc.addObserver(forName: NSWorkspace.didUnmountNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.refreshConnectedDevices(autoSelectIfFound: false)
+            }
+        }
+        mountObservers = [mountObs, unmountObs]
+
+        // 每 5 秒轻量检查 USB 接入状态变化（导入或扫描时不重复触发）
+        let timer = Timer(timeInterval: 5.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, !self.isScanningDevices, !self.isImportingToDevice else { return }
+                let usb = await self.syncService.probeUSBIPods()
+                let mounted = IPodSyncService.findMountedIPodVolumes()
+                let currentUSBCount = self.connectedIPods.filter { $0.usbProductId != nil }.count
+                let currentMountedCount = self.connectedIPods.filter { $0.isMounted }.count
+                if usb.count != currentUSBCount || mounted.count != currentMountedCount {
+                    await self.refreshConnectedDevices(autoSelectIfFound: self.connectedIPods.isEmpty)
+                }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        usbPollTimer = timer
+    }
+
+    func refreshConnectedDevices(autoSelectIfFound: Bool = false) async {
+        guard !isScanningDevices else { return }
+        isScanningDevices = true
+        defer { isScanningDevices = false }
+
+        let found = await syncService.scanConnectedIPods(cacheDirectory: config.cacheDirectory)
+        connectedIPods = found
+        refreshCacheStats()
+
+        if let first = found.first {
+            if activeConnectedIPodID == nil || !found.contains(where: { $0.id == activeConnectedIPodID }) {
+                activeConnectedIPodID = first.id
+            }
+            if autoSelectIfFound {
+                selectConnectedIPod(first)
+            }
+        } else {
+            activeConnectedIPodID = nil
+            if workspaceMode == .connectedDevice {
+                workspaceMode = .localConverter
+            }
+        }
+    }
+
+    func selectConnectedIPod(_ ipod: ConnectedIPodState) {
+        activeConnectedIPodID = ipod.id
+        workspaceMode = .connectedDevice
+        selectDevice(ipod.recognizedDevice, switchToLocalConverter: false)
+    }
+
+    func remountActiveDevice() {
+        guard let dev = activeConnectedIPod, !isRemountingDevice else { return }
+        isRemountingDevice = true
+        deviceErrorMessage = nil
+        Task {
+            let ok = await syncService.remountUSBDevice(productId: dev.usbProductId)
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            await refreshConnectedDevices(autoSelectIfFound: false)
+            self.isRemountingDevice = false
+            if self.activeConnectedIPod?.isMounted != true {
+                self.deviceErrorMessage = ok
+                    ? "已唤醒 USB 设备，但 macOS 仍自动卸载了磁盘卷。请在访达侧边栏点击您的 iPod，勾选「启用磁盘用途」并点应用（仅需设置一次）。"
+                    : "未能唤醒该 USB 设备，请尝试重新插拔 USB 数据线或在访达中启用磁盘用途。"
+            }
+        }
+    }
+
+    func openFinderForDiskUseSetup() {
+        NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app"))
+    }
+
+    func ejectActiveDevice() {
+        guard let mountURL = activeConnectedIPod?.mountURL else { return }
+        if playbackSource == .deviceLibrary {
+            audioPlayer.stop()
+        }
+        do {
+            try NSWorkspace.shared.unmountAndEjectDevice(at: mountURL)
+            statusNotice = "已安全推出 \(mountURL.lastPathComponent)"
+            Task {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                await refreshConnectedDevices(autoSelectIfFound: false)
+            }
+        } catch {
+            deviceErrorMessage = "推出设备失败：\(error.localizedDescription)"
+        }
+    }
+
+    // MARK: - 缓存目录管理
+
+    func refreshCacheStats() {
+        let dir = config.cacheDirectory
+        cacheSizeBytes = ConversionConfig.directorySizeBytes(at: dir)
+        cacheVolumeAvailableBytes = ConversionConfig.availableVolumeSpaceBytes(for: dir)
+    }
+
+    func pickCacheDirectory() {
+        let panel = NSOpenPanel()
+        panel.title = "选择歌曲转换缓存目录（建议选择剩余空间充足的磁盘）"
+        panel.allowsMultipleSelection = false
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.directoryURL = config.cacheDirectory
+        if panel.runModal() == .OK, let url = panel.url {
+            config.cacheDirectory = url
+            refreshCacheStats()
+            statusNotice = "已将转换缓存位置更改为：\(url.path)"
+        }
+    }
+
+    func openCacheDirectoryInFinder() {
+        try? FileManager.default.createDirectory(at: config.cacheDirectory, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(config.cacheDirectory)
+    }
+
+    func clearCacheDirectory() {
+        if audioPlayer.isPlaying {
+            audioPlayer.stop()
+        }
+        do {
+            try ConversionConfig.clearCacheDirectory(at: config.cacheDirectory)
+            refreshCacheStats()
+            statusNotice = "已清理临时转换与试听缓存"
+        } catch {
+            statusNotice = "清理缓存失败：\(error.localizedDescription)"
+        }
+    }
+
     // MARK: - 设备切换与预设
 
-    func selectDevice(_ device: IPodDevice) {
+    func selectDevice(_ device: IPodDevice, switchToLocalConverter: Bool = false) {
         selectedDevice = device
+        if switchToLocalConverter {
+            workspaceMode = .localConverter
+        }
         let notices = config.sanitize(for: device, adaptArtworkMode: true)
         if !notices.isEmpty {
             statusNotice = notices.joined(separator: "；")
@@ -115,7 +335,131 @@ final class AppViewModel {
         statusNotice = "已应用预设：\(preset.rawValue)"
     }
 
-    // MARK: - 导入文件与拖拽
+    // MARK: - 导入歌曲到已连接的 iPod（支持拖拽 / 文件选择 / 自动转码 + 同时保存到 Mac）
+
+    func pickFilesToImportToDevice() {
+        let panel = NSOpenPanel()
+        panel.title = "选择要导入 iPod 的歌曲或文件夹"
+        panel.allowsMultipleSelection = true
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowedContentTypes = [.audio]
+        if panel.runModal() == .OK {
+            stageURLsForDeviceImport(panel.urls)
+        }
+    }
+
+    func pickFolderToImportToDevice() {
+        let panel = NSOpenPanel()
+        panel.title = "选择要导入 iPod 的音乐文件夹"
+        panel.allowsMultipleSelection = true
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        if panel.runModal() == .OK {
+            stageURLsForDeviceImport(panel.urls)
+        }
+    }
+
+    func stageURLsForDeviceImport(_ urls: [URL]) {
+        guard let dev = activeConnectedIPod, dev.isMounted else {
+            deviceErrorMessage = "请先挂载 iPod 磁盘后再导入歌曲。"
+            return
+        }
+
+        let collected = MediaProbeService.collectAudioFiles(from: urls)
+        guard !collected.isEmpty else {
+            deviceErrorMessage = "未发现受支持的音频文件。"
+            return
+        }
+
+        deviceErrorMessage = nil
+        lastDeviceImportSummary = nil
+        selectedDevice = dev.recognizedDevice
+        config.sanitize(for: dev.recognizedDevice, adaptArtworkMode: false)
+
+        let staged: [AudioTrack] = collected.map { (fileURL, subpath) in
+            AudioTrack(sourceURL: fileURL, relativeSubpath: subpath, metadata: nil, state: .probing)
+        }
+        pendingDeviceImportTracks = staged
+        isShowingDeviceImportSheet = true
+
+        let probeService = self.probeService
+        Task {
+            await withTaskGroup(of: (UUID, AudioMetadata?, Data?).self) { group in
+                for track in staged {
+                    group.addTask {
+                        let meta = try? await probeService.probe(url: track.sourceURL)
+                        var art: Data? = nil
+                        if meta?.hasArtwork == true {
+                            art = await probeService.extractArtworkThumbnail(url: track.sourceURL, maxDimension: 120)
+                        }
+                        return (track.id, meta, art)
+                    }
+                }
+                for await (id, meta, art) in group {
+                    if let idx = self.pendingDeviceImportTracks.firstIndex(where: { $0.id == id }) {
+                        self.pendingDeviceImportTracks[idx].metadata = meta
+                        self.pendingDeviceImportTracks[idx].artworkData = art
+                        self.pendingDeviceImportTracks[idx].state = .idle
+                    }
+                }
+            }
+        }
+    }
+
+    func startImportToConnectedDevice() {
+        guard let connected = activeConnectedIPod, connected.isMounted, !isImportingToDevice else { return }
+        guard !pendingDeviceImportTracks.isEmpty else { return }
+
+        isImportingToDevice = true
+        deviceImportProgress = 0.02
+        deviceImportStatusText = "准备导入 \(pendingDeviceImportTracks.count) 首歌曲…"
+        deviceErrorMessage = nil
+        lastDeviceImportSummary = nil
+
+        let sources = pendingDeviceImportTracks
+        let currentConfig = config
+        let sync = self.syncService
+        let converter = self.converterService
+        let probe = self.probeService
+
+        deviceImportTask = Task {
+            do {
+                let summary = try await sync.importTracksToIPod(
+                    sources: sources,
+                    connected: connected,
+                    config: currentConfig,
+                    converter: converter,
+                    probe: probe
+                ) { text, progress in
+                    Task { @MainActor in
+                        self.deviceImportStatusText = text
+                        self.deviceImportProgress = progress
+                    }
+                }
+
+                self.isImportingToDevice = false
+                self.deviceImportTask = nil
+                self.lastDeviceImportSummary = summary
+                self.pendingDeviceImportTracks = []
+                self.isShowingDeviceImportSheet = false
+                self.refreshCacheStats()
+                await self.refreshConnectedDevices(autoSelectIfFound: false)
+            } catch {
+                self.isImportingToDevice = false
+                self.deviceImportTask = nil
+                self.deviceErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func cancelDeviceImport() {
+        deviceImportTask?.cancel()
+        isImportingToDevice = false
+        deviceImportStatusText = "已取消导入"
+    }
+
+    // MARK: - 本地转换队列导入文件与拖拽
 
     func pickFiles() {
         let panel = NSOpenPanel()
@@ -142,7 +486,7 @@ final class AppViewModel {
 
     func pickOutputDirectory() {
         let panel = NSOpenPanel()
-        panel.title = "选择转换输出目录"
+        panel.title = "选择 Mac 本地保存/导出目录"
         panel.allowsMultipleSelection = false
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
@@ -173,7 +517,6 @@ final class AppViewModel {
         guard !newlyAdded.isEmpty else { return }
         statusNotice = nil
 
-        // 异步并发探测音轨信息并提取专辑封面缩略图
         let probeService = self.probeService
         Task {
             await withTaskGroup(of: (UUID, AudioMetadata?, Data?).self) { group in
@@ -208,45 +551,95 @@ final class AppViewModel {
 
     func clearQueue() {
         guard !isConverting else { return }
-        audioPlayer.stop()
+        if playbackSource == .localQueue {
+            audioPlayer.stop()
+        }
         tracks.removeAll()
         lastSummary = nil
     }
 
-    // MARK: - 音频试听播放控制
+    // MARK: - 音频试听播放控制（统一支持本地队列与 iPod 设备内歌曲）
 
-    var currentPlayingTrack: AudioTrack? {
-        guard let id = audioPlayer.currentTrackID else { return nil }
-        return tracks.first { $0.id == id }
+    var canSkipPlayback: Bool {
+        switch playbackSource {
+        case .localQueue: return tracks.count > 1
+        case .deviceLibrary: return filteredDeviceTracks.count > 1
+        }
     }
 
     func togglePlayback(for track: AudioTrack) {
+        playbackSource = .localQueue
         audioPlayer.togglePlay(track: track)
     }
 
-    func playPreviousTrack() {
-        guard !tracks.isEmpty else { return }
-        guard let currentID = audioPlayer.currentTrackID,
-              let idx = tracks.firstIndex(where: { $0.id == currentID }) else {
-            audioPlayer.play(track: tracks[0])
+    func togglePlayback(for deviceTrack: IPodLibraryTrack) {
+        guard let item = PlayableAudioItem.from(deviceTrack: deviceTrack) else {
+            deviceErrorMessage = "无法定位设备中的音频文件：\(deviceTrack.displayTitle)"
             return
         }
-        let prevIdx = idx > 0 ? idx - 1 : tracks.count - 1
-        audioPlayer.play(track: tracks[prevIdx])
+        playbackSource = .deviceLibrary
+        audioPlayer.togglePlay(item: item)
+    }
+
+    func playPreviousTrack() {
+        switch playbackSource {
+        case .localQueue:
+            guard !tracks.isEmpty else { return }
+            guard let currentID = audioPlayer.currentTrackID,
+                  let idx = tracks.firstIndex(where: { $0.id == currentID }) else {
+                audioPlayer.play(track: tracks[0])
+                return
+            }
+            let prevIdx = idx > 0 ? idx - 1 : tracks.count - 1
+            audioPlayer.play(track: tracks[prevIdx])
+
+        case .deviceLibrary:
+            let list = filteredDeviceTracks
+            guard !list.isEmpty else { return }
+            guard let currentID = audioPlayer.currentTrackID,
+                  let idx = list.firstIndex(where: { $0.id == currentID }) else {
+                if let item = PlayableAudioItem.from(deviceTrack: list[0]) {
+                    audioPlayer.play(item: item)
+                }
+                return
+            }
+            let prevIdx = idx > 0 ? idx - 1 : list.count - 1
+            if let item = PlayableAudioItem.from(deviceTrack: list[prevIdx]) {
+                audioPlayer.play(item: item)
+            }
+        }
     }
 
     func playNextTrack() {
-        guard !tracks.isEmpty else { return }
-        guard let currentID = audioPlayer.currentTrackID,
-              let idx = tracks.firstIndex(where: { $0.id == currentID }) else {
-            audioPlayer.play(track: tracks[0])
-            return
+        switch playbackSource {
+        case .localQueue:
+            guard !tracks.isEmpty else { return }
+            guard let currentID = audioPlayer.currentTrackID,
+                  let idx = tracks.firstIndex(where: { $0.id == currentID }) else {
+                audioPlayer.play(track: tracks[0])
+                return
+            }
+            let nextIdx = (idx + 1) < tracks.count ? idx + 1 : 0
+            audioPlayer.play(track: tracks[nextIdx])
+
+        case .deviceLibrary:
+            let list = filteredDeviceTracks
+            guard !list.isEmpty else { return }
+            guard let currentID = audioPlayer.currentTrackID,
+                  let idx = list.firstIndex(where: { $0.id == currentID }) else {
+                if let item = PlayableAudioItem.from(deviceTrack: list[0]) {
+                    audioPlayer.play(item: item)
+                }
+                return
+            }
+            let nextIdx = (idx + 1) < list.count ? idx + 1 : 0
+            if let item = PlayableAudioItem.from(deviceTrack: list[nextIdx]) {
+                audioPlayer.play(item: item)
+            }
         }
-        let nextIdx = (idx + 1) < tracks.count ? idx + 1 : 0
-        audioPlayer.play(track: tracks[nextIdx])
     }
 
-    // MARK: - 批量并发转换
+    // MARK: - 本地批量并发转换
 
     func startConversion() {
         guard canStartConversion else { return }
@@ -365,6 +758,12 @@ final class AppViewModel {
             NSWorkspace.shared.activateFileViewerSelecting([url])
         } else {
             NSWorkspace.shared.activateFileViewerSelecting([track.sourceURL])
+        }
+    }
+
+    func revealDeviceTrackInFinder(_ track: IPodLibraryTrack) {
+        if let url = track.audioURL {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
         }
     }
 }

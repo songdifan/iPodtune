@@ -2,11 +2,60 @@ import Foundation
 import AVFoundation
 import iPodTuneCore
 
-/// 内置音频试听播放服务：优先使用原生 AVAudioPlayer，遇 OGG/APE/Opus/WMA/DSD 等格式自动通过 ffmpeg 解码预览
+/// 统一可播放音轨模型（同时支持本地转换队列歌曲与 iPod 设备内歌曲）
+struct PlayableAudioItem: Identifiable, Hashable, Sendable {
+    let id: UUID
+    let title: String
+    let artistAlbum: String
+    let primaryURL: URL
+    let fallbackURL: URL?
+    let durationSeconds: Double
+    let artworkData: Data?
+    let artworkFileURL: URL?
+    let hasArtwork: Bool
+
+    static func from(track: AudioTrack) -> PlayableAudioItem {
+        let fallback: URL?
+        if case .completed(let outURL, _) = track.state {
+            fallback = outURL
+        } else {
+            fallback = nil
+        }
+        return PlayableAudioItem(
+            id: track.id,
+            title: track.displayTitle,
+            artistAlbum: track.displayArtistAlbum,
+            primaryURL: track.sourceURL,
+            fallbackURL: fallback,
+            durationSeconds: track.metadata?.durationSeconds ?? 0,
+            artworkData: track.artworkData,
+            artworkFileURL: nil,
+            hasArtwork: track.metadata?.hasArtwork == true
+        )
+    }
+
+    static func from(deviceTrack: IPodLibraryTrack) -> PlayableAudioItem? {
+        guard let url = deviceTrack.audioURL else { return nil }
+        return PlayableAudioItem(
+            id: deviceTrack.id,
+            title: deviceTrack.displayTitle,
+            artistAlbum: deviceTrack.displayArtistAlbum,
+            primaryURL: url,
+            fallbackURL: nil,
+            durationSeconds: deviceTrack.durationSeconds,
+            artworkData: nil,
+            artworkFileURL: deviceTrack.artworkURL,
+            hasArtwork: deviceTrack.artworkURL != nil
+        )
+    }
+}
+
+/// 内置音频试听播放服务：优先使用原生 AVAudioPlayer，遇 OGG/APE/Opus/WMA/DSD 等格式自动通过 ffmpeg 解码到用户配置的缓存目录预览
 @MainActor
 @Observable
 final class AudioPlayerService: NSObject, AVAudioPlayerDelegate {
-    var currentTrackID: UUID?
+    var currentItem: PlayableAudioItem?
+    var currentTrackID: UUID? { currentItem?.id }
     var isPlaying: Bool = false
     var isLoading: Bool = false
     var currentTime: Double = 0
@@ -17,6 +66,7 @@ final class AudioPlayerService: NSObject, AVAudioPlayerDelegate {
         }
     }
     var playbackError: String?
+    var cacheRootDirectory: URL = ConversionConfig.defaultCacheDirectory
 
     var onTrackFinished: (() -> Void)?
 
@@ -24,46 +74,55 @@ final class AudioPlayerService: NSObject, AVAudioPlayerDelegate {
     private var progressTimer: Timer?
     private var loadTask: Task<Void, Never>?
     private let locator: ToolLocator
+
     private var previewCacheDir: URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("iPodTune-Preview", isDirectory: true)
+        cacheRootDirectory.appendingPathComponent("PreviewCache", isDirectory: true)
     }
 
-    init(locator: ToolLocator = ToolLocator()) {
+    init(locator: ToolLocator = ToolLocator(), cacheRootDirectory: URL = ConversionConfig.defaultCacheDirectory) {
         self.locator = locator
+        self.cacheRootDirectory = cacheRootDirectory
         super.init()
     }
 
-    func togglePlay(track: AudioTrack) {
-        if currentTrackID == track.id {
+    func togglePlay(item: PlayableAudioItem) {
+        if currentItem?.id == item.id {
             if isPlaying {
                 pause()
             } else if player != nil {
                 resume()
             } else {
-                play(track: track)
+                play(item: item)
             }
         } else {
-            play(track: track)
+            play(item: item)
         }
     }
 
-    func play(track: AudioTrack) {
-        loadTask?.cancel()
-        stopInternal(clearTrackID: false)
+    func togglePlay(track: AudioTrack) {
+        togglePlay(item: .from(track: track))
+    }
 
-        currentTrackID = track.id
+    func play(track: AudioTrack) {
+        play(item: .from(track: track))
+    }
+
+    func play(item: PlayableAudioItem) {
+        loadTask?.cancel()
+        stopInternal(clearItem: false)
+
+        currentItem = item
         playbackError = nil
         currentTime = 0
-        duration = track.metadata?.durationSeconds ?? 0
+        duration = item.durationSeconds
 
-        // 若歌曲已转换完成，优先试听源文件；若源文件不可达则回退输出文件
         let targetURL: URL
-        if FileManager.default.fileExists(atPath: track.sourceURL.path) {
-            targetURL = track.sourceURL
-        } else if case .completed(let outURL, _) = track.state {
-            targetURL = outURL
+        if FileManager.default.fileExists(atPath: item.primaryURL.path) {
+            targetURL = item.primaryURL
+        } else if let fb = item.fallbackURL, FileManager.default.fileExists(atPath: fb.path) {
+            targetURL = fb
         } else {
-            playbackError = "找不到音频文件：\(track.sourceURL.lastPathComponent)"
+            playbackError = "找不到音频文件：\(item.primaryURL.lastPathComponent)"
             return
         }
 
@@ -80,7 +139,7 @@ final class AudioPlayerService: NSObject, AVAudioPlayerDelegate {
 
         isLoading = true
         let cacheDir = self.previewCacheDir
-        let trackID = track.id
+        let itemID = item.id
 
         loadTask = Task {
             do {
@@ -88,15 +147,15 @@ final class AudioPlayerService: NSObject, AVAudioPlayerDelegate {
                     ffmpegURL: ffmpegURL,
                     sourceURL: targetURL,
                     cacheDir: cacheDir,
-                    trackID: trackID
+                    itemID: itemID
                 )
-                guard !Task.isCancelled, self.currentTrackID == trackID else { return }
+                guard !Task.isCancelled, self.currentItem?.id == itemID else { return }
                 self.isLoading = false
                 if !self.startAVAudioPlayer(url: tempWAV) {
                     self.playbackError = "无法播放该音频文件"
                 }
             } catch {
-                guard !Task.isCancelled, self.currentTrackID == trackID else { return }
+                guard !Task.isCancelled, self.currentItem?.id == itemID else { return }
                 self.isLoading = false
                 self.playbackError = "解码试听失败：\(error.localizedDescription)"
             }
@@ -127,10 +186,10 @@ final class AudioPlayerService: NSObject, AVAudioPlayerDelegate {
 
     func stop() {
         loadTask?.cancel()
-        stopInternal(clearTrackID: true)
+        stopInternal(clearItem: true)
     }
 
-    private func stopInternal(clearTrackID: Bool) {
+    private func stopInternal(clearItem: Bool) {
         stopTimer()
         player?.stop()
         player = nil
@@ -138,8 +197,8 @@ final class AudioPlayerService: NSObject, AVAudioPlayerDelegate {
         isLoading = false
         currentTime = 0
         duration = 0
-        if clearTrackID {
-            currentTrackID = nil
+        if clearItem {
+            currentItem = nil
             playbackError = nil
         }
     }
@@ -200,10 +259,10 @@ final class AudioPlayerService: NSObject, AVAudioPlayerDelegate {
         ffmpegURL: URL,
         sourceURL: URL,
         cacheDir: URL,
-        trackID: UUID
+        itemID: UUID
     ) async throws -> URL {
         try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
-        let outURL = cacheDir.appendingPathComponent("\(trackID.uuidString).wav")
+        let outURL = cacheDir.appendingPathComponent("\(itemID.uuidString).wav")
         if FileManager.default.fileExists(atPath: outURL.path) {
             return outURL
         }

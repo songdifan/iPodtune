@@ -1,0 +1,176 @@
+import XCTest
+@testable import iPodTuneCore
+
+/// 测试 USB 型号识别、模拟挂载 iPod 的完整直传 + 不兼容格式自动转码导入 + 封面写入/读取 + 缓存位置 + 同时保存到 Mac
+final class IPodDirectSyncTests: XCTestCase {
+    private var tempDir: URL!
+    private var locator: ToolLocator!
+    private var probeService: MediaProbeService!
+    private var converterService: AudioConverterService!
+    private var syncService: IPodSyncService!
+
+    override func setUpWithError() throws {
+        locator = ToolLocator()
+        try XCTSkipUnless(locator.isReady && locator.isGpodReady, "需要 ffmpeg / ffprobe / ipodtune-gpod")
+        probeService = MediaProbeService(locator: locator)
+        converterService = AudioConverterService(locator: locator)
+        syncService = IPodSyncService(locator: locator)
+        tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("iPodDirectSyncTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        if let tempDir, FileManager.default.fileExists(atPath: tempDir.path) {
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+    }
+
+    func testUSBProductIDMapsNano5GAccurately() {
+        let usb = USBIPodPresence(
+            usbProductId: 0x1265,
+            usbSerial: "000A27002060BC9E",
+            serialNumber: "YM010WPE72L",
+            firewireGuid: "000A27002060BC9E",
+            firmwareVersion: "1.0.2",
+            volumeFormat: "HFSPLUS"
+        )
+        XCTAssertEqual(usb.matchedDeviceID, "ipod-nano-5g")
+        XCTAssertEqual(usb.matchedDevice.name, "iPod nano 5G (摄像版)")
+        XCTAssertEqual(usb.matchedDevice.maxSampleRate, 48000)
+        XCTAssertTrue(usb.matchedDevice.supportsArtwork)
+    }
+
+    func testEndToEndImportAutoTranscodeArtworkAndSaveMacCopy() async throws {
+        let ffmpeg = try XCTUnwrap(locator.ffmpegURL)
+        let helper = try XCTUnwrap(locator.gpodHelperURL)
+
+        let mockMount = tempDir.appendingPathComponent("MockIPod", isDirectory: true)
+        let customCache = tempDir.appendingPathComponent("CustomCache", isDirectory: true)
+        let macSaveDir = tempDir.appendingPathComponent("MacSavedCopies", isDirectory: true)
+
+        // 1. 初始化模拟彩屏 iPod（iPod 5G Video MA147，支持 ArtworkDB 封面）
+        try runSync(helper, args: ["init-mock", "--mount", mockMount.path, "--model", "MA147", "--name", "TestIPod"])
+
+        // 2. 生成两首测试歌曲：
+        // (a) 设备不支持的 24-bit/96kHz FLAC（含 600x600 彩色封面与中文元数据）
+        let coverURL = tempDir.appendingPathComponent("cover.jpg")
+        try runSync(ffmpeg, args: [
+            "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "color=c=0x7b2cbf:s=600x600",
+            "-frames:v", "1", coverURL.path
+        ])
+
+        let flacURL = tempDir.appendingPathComponent("UnsupportedHiRes.flac")
+        try runSync(ffmpeg, args: [
+            "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "sine=frequency=520:sample_rate=96000:duration=2",
+            "-i", coverURL.path,
+            "-map", "0:a:0", "-map", "1:v:0",
+            "-c:a", "flac", "-sample_fmt", "s32", "-bits_per_raw_sample", "24", "-ac", "2",
+            "-c:v", "mjpeg", "-disposition:v:0", "attached_pic",
+            "-metadata", "title=晴天高解析测试",
+            "-metadata", "artist=测试艺人",
+            "-metadata", "album=无损测试专辑",
+            "-metadata", "track=1/10",
+            "-metadata", "date=2009",
+            flacURL.path
+        ])
+
+        // (b) 原生兼容的 16-bit/44.1kHz AAC .m4a（含封面）
+        let aacURL = tempDir.appendingPathComponent("NativeCompatible.m4a")
+        try runSync(ffmpeg, args: [
+            "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=2",
+            "-i", coverURL.path,
+            "-map", "0:a:0", "-map", "1:v:0",
+            "-c:a", "aac_at", "-b:a", "256k", "-ar", "44100", "-ac", "2",
+            "-c:v", "mjpeg", "-disposition:v:0", "attached_pic",
+            "-metadata", "title=直传测试单曲",
+            "-metadata", "artist=原生兼容歌手",
+            "-metadata", "album=直传专辑",
+            aacURL.path
+        ])
+
+        // 3. 加载初始空设备状态
+        let initialStateOpt = await syncService.loadMountedIPod(mountURL: mockMount, cacheDirectory: customCache)
+        let initialState = try XCTUnwrap(initialStateOpt)
+        XCTAssertEqual(initialState.tracks.count, 0)
+
+        let flacMeta = try await probeService.probe(url: flacURL)
+        let aacMeta = try await probeService.probe(url: aacURL)
+        let sources = [
+            AudioTrack(sourceURL: flacURL, metadata: flacMeta, state: .idle),
+            AudioTrack(sourceURL: aacURL, metadata: aacMeta, state: .idle)
+        ]
+
+        // 4. 执行导入：不兼容 FLAC 自动转为 AAC 256k，原生 AAC 直传，并同时保存一份到 Mac
+        let config = ConversionConfig(
+            format: .aac,
+            bitrateKbps: 256,
+            sampleRate: 44100,
+            bitDepth: 16,
+            artworkMode: .optimizeForDevice,
+            copyCompatibleDirectly: true,
+            preserveFolderStructure: false,
+            alsoSaveCopyToMac: true,
+            outputDirectory: macSaveDir,
+            cacheDirectory: customCache
+        )
+
+        let summary = try await syncService.importTracksToIPod(
+            sources: sources,
+            connected: initialState,
+            config: config,
+            converter: converterService,
+            probe: probeService
+        ) { _, _ in }
+
+        XCTAssertEqual(summary.directImportedCount, 1)
+        XCTAssertEqual(summary.transcodedImportedCount, 1)
+        XCTAssertEqual(summary.savedToMacCount, 2)
+        XCTAssertEqual(summary.failedCount, 0)
+
+        // 5. 重新从模拟 iPod 读取设备内曲库与封面
+        let reloadedOpt = await syncService.loadMountedIPod(mountURL: mockMount, cacheDirectory: customCache)
+        let reloaded = try XCTUnwrap(reloadedOpt)
+        XCTAssertEqual(reloaded.tracks.count, 2)
+
+        let titles = Set(reloaded.tracks.map(\.title))
+        XCTAssertTrue(titles.contains("晴天高解析测试"))
+        XCTAssertTrue(titles.contains("直传测试单曲"))
+
+        for tr in reloaded.tracks {
+            let audioURL = try XCTUnwrap(tr.audioURL, "每首曲目必须解析出设备内真实音频路径")
+            XCTAssertTrue(FileManager.default.fileExists(atPath: audioURL.path), "设备内音频文件应存在")
+            let probed = try await probeService.probe(url: audioURL)
+            XCTAssertEqual(probed.codecName, "aac")
+            XCTAssertEqual(probed.sampleRate, 44100)
+
+            let artURL = try XCTUnwrap(tr.artworkURL, "彩屏 iPod 应能从 ArtworkDB 提取出专辑封面")
+            XCTAssertTrue(FileManager.default.fileExists(atPath: artURL.path))
+        }
+
+        // 6. 校验同时保存到 Mac 目录的副本存在
+        XCTAssertTrue(FileManager.default.fileExists(atPath: macSaveDir.appendingPathComponent("UnsupportedHiRes.m4a").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: macSaveDir.appendingPathComponent("NativeCompatible.m4a").path))
+
+        // 7. 校验自定义缓存目录中的临时 ImportBatch 已被清理
+        let cacheContents = (try? FileManager.default.contentsOfDirectory(atPath: customCache.path)) ?? []
+        XCTAssertFalse(cacheContents.contains { $0.hasPrefix("ImportBatch-") }, "导入完成后应自动清理临时批次缓存")
+    }
+
+    private func runSync(_ executable: URL, args: [String]) throws {
+        let proc = Process()
+        proc.executableURL = executable
+        proc.arguments = args
+        let stderr = Pipe()
+        proc.standardError = stderr
+        try proc.run()
+        proc.waitUntilExit()
+        if proc.terminationStatus != 0 {
+            let err = String(data: stderr.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            XCTFail("命令失败 (\(proc.terminationStatus)): \(err)")
+        }
+    }
+}

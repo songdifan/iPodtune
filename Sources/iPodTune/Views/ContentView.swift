@@ -7,21 +7,66 @@ struct ContentView: View {
     var body: some View {
         NavigationSplitView {
             DeviceSidebarView(viewModel: viewModel)
-                .navigationSplitViewColumnWidth(min: 250, ideal: 275, max: 320)
+                .navigationSplitViewColumnWidth(min: 255, ideal: 280, max: 325)
         } detail: {
             HSplitView {
-                TrackQueueView(viewModel: viewModel)
-                    .frame(minWidth: 460, maxWidth: .infinity, maxHeight: .infinity)
+                // 中间主列：顶部模式切换（当检测到 iPod 时）+ 内容区 + 统一底部迷你播放条
+                VStack(spacing: 0) {
+                    if !viewModel.connectedIPods.isEmpty {
+                        HStack(spacing: 10) {
+                            Picker("", selection: $viewModel.workspaceMode) {
+                                ForEach(MainWorkspaceMode.allCases) { mode in
+                                    Text(mode.rawValue).tag(mode)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .frame(width: 280)
+
+                            Spacer()
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(.bar)
+                        Divider()
+                    }
+
+                    Group {
+                        if viewModel.workspaceMode == .connectedDevice && viewModel.activeConnectedIPod != nil {
+                            ConnectedDeviceView(viewModel: viewModel)
+                        } else {
+                            TrackQueueView(viewModel: viewModel)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    if let playingItem = viewModel.audioPlayer.currentItem {
+                        Divider()
+                        MiniPlayerBar(
+                            item: playingItem,
+                            showArtwork: viewModel.selectedDevice.supportsArtwork,
+                            player: viewModel.audioPlayer,
+                            canSkip: viewModel.canSkipPlayback,
+                            onPrevious: { viewModel.playPreviousTrack() },
+                            onNext: { viewModel.playNextTrack() },
+                            onClose: { viewModel.audioPlayer.stop() }
+                        )
+                    }
+                }
+                .frame(minWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
 
                 InspectorSettingsView(viewModel: viewModel)
-                    .frame(minWidth: 300, idealWidth: 330, maxWidth: 370, maxHeight: .infinity)
+                    .frame(minWidth: 300, idealWidth: 335, maxWidth: 375, maxHeight: .infinity)
             }
         }
         .sheet(isPresented: $viewModel.isShowingFormatMatrix) {
             FormatMatrixSheet(selectedDeviceID: viewModel.selectedDevice.id) { picked in
-                viewModel.selectDevice(picked)
+                viewModel.selectDevice(picked, switchToLocalConverter: true)
                 viewModel.isShowingFormatMatrix = false
             }
+        }
+        .sheet(isPresented: $viewModel.isShowingDeviceImportSheet) {
+            DeviceImportSheet(viewModel: viewModel)
         }
     }
 }
