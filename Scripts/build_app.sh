@@ -28,6 +28,10 @@ if [[ -f "$ROOT_DIR/Resources/AppIcon.icns" ]]; then
   cp "$ROOT_DIR/Resources/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 fi
 
+if [[ -f "$ROOT_DIR/Resources/BrandLogo.png" ]]; then
+  cp "$ROOT_DIR/Resources/BrandLogo.png" "$APP_BUNDLE/Contents/Resources/BrandLogo.png"
+fi
+
 if [[ ! -x "$ROOT_DIR/Resources/bin/ipodtune-gpod" && -x "$ROOT_DIR/Scripts/build_gpod_helper.sh" ]]; then
   "$ROOT_DIR/Scripts/build_gpod_helper.sh"
 fi
@@ -115,9 +119,9 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.2.0</string>
+    <string>1.3.0</string>
     <key>CFBundleVersion</key>
-    <string>3</string>
+    <string>4</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>

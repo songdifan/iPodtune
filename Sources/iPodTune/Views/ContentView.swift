@@ -3,8 +3,11 @@ import iPodTuneCore
 
 struct ContentView: View {
     @Bindable var viewModel: AppViewModel
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let theme = AppTheme(colorScheme: colorScheme)
+
         NavigationSplitView {
             DeviceSidebarView(viewModel: viewModel)
                 .navigationSplitViewColumnWidth(min: 255, ideal: 280, max: 325)
@@ -27,7 +30,7 @@ struct ContentView: View {
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
-                        .background(.bar)
+                        .background(theme.barBackground)
                         Divider()
                     }
 
@@ -39,6 +42,7 @@ struct ContentView: View {
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(theme.windowBackground)
 
                     if let playingItem = viewModel.audioPlayer.currentItem {
                         Divider()
@@ -54,9 +58,16 @@ struct ContentView: View {
                     }
                 }
                 .frame(minWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
+                .background(theme.windowBackground)
 
                 InspectorSettingsView(viewModel: viewModel)
                     .frame(minWidth: 300, idealWidth: 335, maxWidth: 375, maxHeight: .infinity)
+            }
+        }
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                BrandTopRightLogoView()
+                    .padding(.trailing, 4)
             }
         }
         .sheet(isPresented: $viewModel.isShowingFormatMatrix) {

@@ -5,7 +5,10 @@ import iPodTuneCore
 
 struct TrackQueueView: View {
     @Bindable var viewModel: AppViewModel
+    @Environment(\.colorScheme) private var colorScheme
     @State private var isDropTargeted = false
+
+    private var theme: AppTheme { AppTheme(colorScheme: colorScheme) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -69,7 +72,7 @@ struct TrackQueueView: View {
             Divider()
             bottomActionBar
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(theme.windowBackground)
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             handleDrop(providers: providers)
         }
@@ -121,7 +124,7 @@ struct TrackQueueView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
-        .background(.bar)
+        .background(theme.barBackground)
     }
 
     private var bottomActionBar: some View {
@@ -183,7 +186,7 @@ struct TrackQueueView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(.bar)
+        .background(theme.barBackground)
     }
 
     private func handleDrop(providers: [NSItemProvider]) -> Bool {
@@ -623,6 +626,7 @@ struct MiniPlayerBar: View {
     let onNext: () -> Void
     let onClose: () -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var isScrubbing = false
     @State private var scrubValue: Double = 0
 
@@ -631,6 +635,7 @@ struct MiniPlayerBar: View {
     }
 
     var body: some View {
+        let theme = AppTheme(colorScheme: colorScheme)
         HStack(spacing: 12) {
             // 迷你封面 + 曲目信息
             HStack(spacing: 9) {
@@ -753,7 +758,7 @@ struct MiniPlayerBar: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .background(Color(nsColor: .controlBackgroundColor))
+        .background(theme.barBackground)
     }
 
     private func formatTime(_ seconds: Double) -> String {

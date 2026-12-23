@@ -3,8 +3,10 @@ import iPodTuneCore
 
 struct InspectorSettingsView: View {
     @Bindable var viewModel: AppViewModel
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let theme = AppTheme(colorScheme: colorScheme)
         let device = viewModel.selectedDevice
 
         ScrollView {
@@ -36,10 +38,10 @@ struct InspectorSettingsView: View {
                         .padding(.top, 2)
                 }
                 .padding(12)
-                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+                .background(theme.cardBackground, in: RoundedRectangle(cornerRadius: 10))
                 .overlay(
                     RoundedRectangle(cornerRadius: 10)
-                        .strokeBorder(Color.primary.opacity(0.07), lineWidth: 1)
+                        .strokeBorder(theme.cardBorderColor, lineWidth: 1)
                 )
 
                 // 2. 一键推荐预设
@@ -200,8 +202,8 @@ struct InspectorSettingsView: View {
                         .disabled(viewModel.isConverting || viewModel.isImportingToDevice)
                     }
                     .padding(10)
-                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.06), lineWidth: 1))
+                    .background(theme.cardBackground, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(theme.cardBorderColor, lineWidth: 1))
 
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
@@ -231,13 +233,13 @@ struct InspectorSettingsView: View {
                         .disabled(viewModel.isConverting || viewModel.isImportingToDevice)
                     }
                     .padding(10)
-                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.06), lineWidth: 1))
+                    .background(theme.cardBackground, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(theme.cardBorderColor, lineWidth: 1))
                 }
             }
             .padding(14)
         }
-        .background(Color(nsColor: .underPageBackgroundColor))
+        .background(theme.inspectorBackground)
     }
 
     private func formatBytes(_ bytes: Int64) -> String {
@@ -281,8 +283,11 @@ private struct PresetRowButton: View {
     let isActive: Bool
     let isConverting: Bool
     let action: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let theme = AppTheme(colorScheme: colorScheme)
+
         Button(action: action) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
@@ -295,16 +300,23 @@ private struct PresetRowButton: View {
                 Spacer()
                 if isActive && supported {
                     Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(.tint)
+                        .foregroundStyle(theme.accentColor)
                 }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
             .background(
                 (isActive && supported)
-                    ? Color.accentColor.opacity(0.12)
-                    : Color(nsColor: .controlBackgroundColor),
+                    ? theme.selectedCardBackground
+                    : theme.cardBackground,
                 in: RoundedRectangle(cornerRadius: 8)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(
+                        (isActive && supported) ? theme.selectedBorderStyle : AnyShapeStyle(theme.cardBorderColor),
+                        lineWidth: 1
+                    )
             )
         }
         .buttonStyle(.plain)

@@ -3,8 +3,11 @@ import iPodTuneCore
 
 struct DeviceSidebarView: View {
     @Bindable var viewModel: AppViewModel
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let theme = AppTheme(colorScheme: colorScheme)
+
         VStack(spacing: 0) {
             // 搜索框
             HStack(spacing: 6) {
@@ -95,12 +98,12 @@ struct DeviceSidebarView: View {
                             .padding(.horizontal, 9)
                             .padding(.vertical, 7)
                             .background(
-                                isActive ? Color.accentColor.opacity(0.18) : Color(nsColor: .controlBackgroundColor),
+                                isActive ? theme.selectedCardBackground : theme.cardBackground,
                                 in: RoundedRectangle(cornerRadius: 8)
                             )
                             .overlay(
                                 RoundedRectangle(cornerRadius: 8)
-                                    .strokeBorder(isActive ? Color.accentColor.opacity(0.6) : Color.primary.opacity(0.08), lineWidth: 1)
+                                    .strokeBorder(isActive ? theme.selectedBorderStyle : AnyShapeStyle(theme.cardBorderColor), lineWidth: 1)
                             )
                         }
                         .buttonStyle(.plain)
@@ -126,7 +129,7 @@ struct DeviceSidebarView: View {
                     }
                     .buttonStyle(.plain)
                     .font(.system(size: 10.5))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(theme.accentColor)
                 }
             }
             .padding(.horizontal, 12)
@@ -154,7 +157,7 @@ struct DeviceSidebarView: View {
 
                                     Image(systemName: group.family.symbolName)
                                         .font(.system(size: 11.5))
-                                        .foregroundStyle(containsSelected ? Color.accentColor : Color.secondary)
+                                        .foregroundStyle(containsSelected ? theme.accentColor : Color.secondary)
 
                                     Text(group.family.rawValue)
                                         .font(.system(size: 12, weight: .semibold))
@@ -163,7 +166,7 @@ struct DeviceSidebarView: View {
 
                                     if containsSelected && !isExpanded {
                                         Circle()
-                                            .fill(Color.accentColor)
+                                            .fill(theme.accentColor)
                                             .frame(width: 6, height: 6)
                                     }
 
@@ -180,7 +183,7 @@ struct DeviceSidebarView: View {
                                 .padding(.vertical, 6)
                                 .contentShape(Rectangle())
                                 .background(
-                                    Color(nsColor: .controlBackgroundColor).opacity(0.55),
+                                    theme.cardBackground.opacity(theme.isDark ? 0.8 : 0.55),
                                     in: RoundedRectangle(cornerRadius: 7)
                                 )
                             }
@@ -195,12 +198,12 @@ struct DeviceSidebarView: View {
                                             .padding(.vertical, 6)
                                             .frame(maxWidth: .infinity, alignment: .leading)
                                             .background(
-                                                isSelected ? Color.accentColor.opacity(0.16) : Color.clear,
+                                                isSelected ? theme.selectedCardBackground : Color.clear,
                                                 in: RoundedRectangle(cornerRadius: 7)
                                             )
                                             .overlay(
                                                 RoundedRectangle(cornerRadius: 7)
-                                                    .strokeBorder(isSelected ? Color.accentColor.opacity(0.45) : Color.clear, lineWidth: 1)
+                                                    .strokeBorder(isSelected ? theme.selectedBorderStyle : AnyShapeStyle(Color.clear), lineWidth: 1)
                                             )
                                             .contentShape(Rectangle())
                                             .onTapGesture {
@@ -245,6 +248,7 @@ struct DeviceSidebarView: View {
             }
             .buttonStyle(.plain)
         }
+        .background(theme.sidebarBackground)
     }
 }
 

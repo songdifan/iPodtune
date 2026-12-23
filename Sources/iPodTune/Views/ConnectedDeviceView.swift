@@ -6,7 +6,10 @@ import iPodTuneCore
 /// 已连接的真实 iPod 管理视图：展示实机型号、设备内歌曲与封面、点击直接播放、拖拽/选择导入
 struct ConnectedDeviceView: View {
     @Bindable var viewModel: AppViewModel
+    @Environment(\.colorScheme) private var colorScheme
     @State private var isDropTargeted = false
+
+    private var theme: AppTheme { AppTheme(colorScheme: colorScheme) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -80,7 +83,7 @@ struct ConnectedDeviceView: View {
                 noDeviceView
             }
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(theme.windowBackground)
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             guard viewModel.activeConnectedIPod?.isMounted == true else { return false }
             return handleDrop(providers: providers)
@@ -223,7 +226,7 @@ struct ConnectedDeviceView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
-        .background(.bar)
+        .background(theme.barBackground)
     }
 
     // MARK: - 状态分支 A：USB 已识别但尚未连接（自动唤醒中 / 已安全断开 / 手动一键无感连接）
@@ -403,7 +406,7 @@ struct ConnectedDeviceView: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
-            .background(.bar)
+            .background(theme.barBackground)
 
             Divider()
 
@@ -613,10 +616,12 @@ private struct DeviceTrackRowView: View {
     let onReveal: () -> Void
     let loadFallbackArtwork: () async -> URL?
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var isHovering = false
     @State private var fallbackArtworkURL: URL?
 
     var body: some View {
+        let theme = AppTheme(colorScheme: colorScheme)
         let displayedArtworkURL = track.artworkURL ?? fallbackArtworkURL
 
         HStack(spacing: 12) {
@@ -689,14 +694,14 @@ private struct DeviceTrackRowView: View {
         .padding(.vertical, 8)
         .background(
             isCurrentTrack
-                ? Color.accentColor.opacity(0.08)
-                : Color(nsColor: .controlBackgroundColor),
+                ? theme.selectedCardBackground
+                : theme.cardBackground,
             in: RoundedRectangle(cornerRadius: 10)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 10)
                 .strokeBorder(
-                    isCurrentTrack ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.06),
+                    isCurrentTrack ? theme.selectedBorderStyle : AnyShapeStyle(theme.cardBorderColor),
                     lineWidth: isCurrentTrack ? 1.2 : 1
                 )
         )
@@ -743,9 +748,11 @@ private struct DeviceGroupListRowView: View {
     let onSelect: () -> Void
     let loadFallbackArtwork: () async -> URL?
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var fallbackArtworkURL: URL?
 
     var body: some View {
+        let theme = AppTheme(colorScheme: colorScheme)
         let artURL = group.artworkTrack?.artworkURL ?? fallbackArtworkURL
 
         Button(action: onSelect) {
@@ -794,12 +801,12 @@ private struct DeviceGroupListRowView: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
             .background(
-                isSelected ? Color.accentColor.opacity(0.16) : Color.clear,
+                isSelected ? theme.selectedCardBackground : Color.clear,
                 in: RoundedRectangle(cornerRadius: 8)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 8)
-                    .strokeBorder(isSelected ? Color.accentColor.opacity(0.45) : Color.clear, lineWidth: 1)
+                    .strokeBorder(isSelected ? theme.selectedBorderStyle : AnyShapeStyle(Color.clear), lineWidth: 1)
             )
             .contentShape(Rectangle())
         }
