@@ -2,6 +2,14 @@
 
 一款专为 **macOS** 打造的原生 iPod 音乐格式转换应用（SwiftUI + Apple AudioToolbox / FFmpeg），覆盖 **2001 年初代 iPod 1G (Scroll Wheel) 至 2019 年终代 iPod touch 7G** 全系列共 **21 款细分型号**。
 
+## 界面预览
+
+### 浅色模式（FFmpeg 已就绪）
+![iPodTune 浅色模式界面预览](docs/images/preview-light.png)
+
+### 深色模式（FFmpeg 未安装警示与一键安装）
+![iPodTune 深色模式界面预览](docs/images/preview-dark.png)
+
 ## 核心特性
 
 - **全 21 款 iPod 官方音频规格数据库**：涵盖 Classic / 初代（1G–7G，含 3G 四触控键、4G 单色屏、iPod photo、5G Video）、iPod mini（1G–2G）、iPod nano（1G–7G）、iPod shuffle（1G–4G）、iPod touch（1G–7G）。
