@@ -115,14 +115,19 @@ final class AppViewModel {
     private var activeArtworkExtractions: Int = 0
     private var embeddedArtworkCache: [String: URL] = [:]
 
+    // FFmpeg 转码引擎状态
+    var ffmpegState: FFmpegInstallState = .checking
+
     // 工具环境与服务
-    let toolLocator: ToolLocator
+    var toolLocator: ToolLocator
     let audioPlayer: AudioPlayerService
-    private let probeService: MediaProbeService
-    private let converterService: AudioConverterService
+    private var probeService: MediaProbeService
+    private var converterService: AudioConverterService
     private let syncService: IPodSyncService
+    private let ffmpegInstaller = FFmpegInstallerService()
     private var conversionTask: Task<Void, Never>?
     private var deviceImportTask: Task<Void, Never>?
+    private var ffmpegInstallTask: Task<Void, Never>?
     private var mountObservers: [NSObjectProtocol] = []
     private var terminationObserver: NSObjectProtocol?
     private var diskArbRefreshDebounceTask: Task<Void, Never>?
@@ -145,6 +150,7 @@ final class AppViewModel {
         refreshCacheStats()
         syncService.diskArbitration.applyFinderAutoPopupSuppression(enabled: saved.suppressFinderAutoPopup)
         startDeviceMonitoring()
+        refreshFFmpegStatus()
         Task {
             await refreshConnectedDevices(autoSelectIfFound: true)
         }
@@ -419,6 +425,51 @@ final class AppViewModel {
 
     var canStartConversion: Bool {
         !isConverting && !tracks.isEmpty && toolLocator.isReady
+    }
+
+    var isInstallingFFmpeg: Bool {
+        if case .installing = ffmpegState { return true }
+        return false
+    }
+
+    // MARK: - FFmpeg 检测与一键安装
+
+    func refreshFFmpegStatus() {
+        guard !isInstallingFFmpeg else { return }
+        ffmpegState = .checking
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let result = await self.ffmpegInstaller.checkStatus(locator: ToolLocator())
+            self.applyLocatorUpdate(result.locator, state: result.state)
+        }
+    }
+
+    func installFFmpegOneClick() {
+        guard !isInstallingFFmpeg else { return }
+        ffmpegInstallTask?.cancel()
+        ffmpegState = .installing(statusText: "正在准备安装 FFmpeg…", progress: 0.08)
+
+        ffmpegInstallTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let result = await self.ffmpegInstaller.installFFmpeg { [weak self] statusText, progress in
+                Task { @MainActor [weak self] in
+                    guard let self, self.isInstallingFFmpeg else { return }
+                    self.ffmpegState = .installing(statusText: statusText, progress: progress)
+                }
+            }
+            self.applyLocatorUpdate(result.locator, state: result.state)
+            if case .installed = result.state {
+                self.statusNotice = "FFmpeg 安装完成，已可正常转码"
+            }
+        }
+    }
+
+    private func applyLocatorUpdate(_ newLocator: ToolLocator, state: FFmpegInstallState) {
+        self.toolLocator = newLocator
+        self.probeService = MediaProbeService(locator: newLocator)
+        self.converterService = AudioConverterService(locator: newLocator)
+        self.audioPlayer.locator = newLocator
+        self.ffmpegState = state
     }
 
     // MARK: - 实时监听已接入 iPod（挂载通知 + USB 轻量轮询）

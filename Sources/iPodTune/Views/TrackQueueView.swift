@@ -16,7 +16,7 @@ struct TrackQueueView: View {
             if !viewModel.toolLocator.isReady {
                 BannerView(
                     icon: "exclamationmark.triangle.fill",
-                    text: "未检测到 ffmpeg / ffprobe，请先在终端运行 brew install ffmpeg 后重启应用。",
+                    text: "未检测到 FFmpeg / ffprobe，无法进行音频转码。请在右侧「FFmpeg 转码引擎」点击「一键安装」。",
                     tint: .red
                 )
             } else if let notice = viewModel.statusNotice {

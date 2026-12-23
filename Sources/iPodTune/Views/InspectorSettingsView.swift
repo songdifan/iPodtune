@@ -44,6 +44,20 @@ struct InspectorSettingsView: View {
                         .strokeBorder(theme.cardBorderColor, lineWidth: 1)
                 )
 
+                // 1.5 FFmpeg 转码引擎检测与一键安装
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("FFmpeg 转码引擎")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.secondary)
+
+                    FFmpegStatusCardView(
+                        state: viewModel.ffmpegState,
+                        isDisabled: viewModel.isConverting || viewModel.isImportingToDevice,
+                        onInstall: { viewModel.installFFmpegOneClick() },
+                        onRefresh: { viewModel.refreshFFmpegStatus() }
+                    )
+                }
+
                 // 2. 一键推荐预设
                 VStack(alignment: .leading, spacing: 8) {
                     Text("快捷预设")
@@ -341,5 +355,188 @@ private struct DeviceFactChip: View {
         .padding(.vertical, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+    }
+}
+
+private struct FFmpegStatusCardView: View {
+    let state: FFmpegInstallState
+    let isDisabled: Bool
+    let onInstall: () -> Void
+    let onRefresh: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let theme = AppTheme(colorScheme: colorScheme)
+
+        VStack(alignment: .leading, spacing: 8) {
+            switch state {
+            case .checking:
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("正在检测 FFmpeg…")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+
+            case let .installed(path, version):
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 16))
+                        .foregroundStyle(Color.green)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("FFmpeg 已安装")
+                            .font(.system(size: 12.5, weight: .semibold))
+                        Text("\(path)\(version.map { " · \($0)" } ?? "") · 就绪")
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .help(path)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Button(action: onRefresh) {
+                        Label("重新检测", systemImage: "arrow.clockwise")
+                            .font(.system(size: 10.5, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(isDisabled)
+                }
+
+            case .notInstalled, .failed:
+                let errorMessage: String? = {
+                    if case let .failed(msg) = state { return msg }
+                    return nil
+                }()
+
+                HStack(spacing: 8) {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 16))
+                        .foregroundStyle(Color.red)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(errorMessage == nil ? "FFmpeg 未安装" : "FFmpeg 安装未完成")
+                            .font(.system(size: 12.5, weight: .semibold))
+                        Text("未检测到可用的 ffmpeg / ffprobe")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    HStack(spacing: 5) {
+                        Button(action: onInstall) {
+                            HStack(spacing: 4) {
+                                Image(systemName: "arrow.down.circle.fill")
+                                    .font(.system(size: 11))
+                                Text("一键安装")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                            }
+                            .foregroundStyle(Color.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(
+                                LinearGradient(
+                                    colors: [AppTheme.brandBlue, AppTheme.brandPurple],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                ),
+                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isDisabled)
+
+                        Button(action: onRefresh) {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 11, weight: .medium))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help("重新检测 FFmpeg")
+                        .disabled(isDisabled)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Color.red)
+                        Text("未安装 FFmpeg，无法进行音频格式转码")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(theme.isDark ? Color(red: 1.0, green: 0.62, blue: 0.62) : Color(red: 0.78, green: 0.14, blue: 0.14))
+                    }
+                    if let errorMessage, !errorMessage.isEmpty {
+                        Text(errorMessage)
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(Color.red.opacity(theme.isDark ? 0.16 : 0.08), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+
+            case let .installing(statusText, progress):
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .font(.system(size: 16))
+                            .foregroundStyle(AppTheme.brandBlue)
+                        Text("正在安装 FFmpeg…")
+                            .font(.system(size: 12.5, weight: .semibold))
+                        Spacer()
+                        if let progress {
+                            Text("\(Int(progress * 100))%")
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    if let progress {
+                        ProgressView(value: progress, total: 1.0)
+                            .progressViewStyle(.linear)
+                            .tint(AppTheme.brandBlue)
+                    } else {
+                        ProgressView()
+                            .progressViewStyle(.linear)
+                            .tint(AppTheme.brandBlue)
+                    }
+
+                    Text(statusText)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+            }
+        }
+        .padding(11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(theme.cardBackground, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .strokeBorder(borderColor(theme: theme), lineWidth: 1.2)
+        )
+    }
+
+    private func borderColor(theme: AppTheme) -> Color {
+        switch state {
+        case .checking:
+            return theme.cardBorderColor
+        case .installed:
+            return Color.green.opacity(theme.isDark ? 0.55 : 0.45)
+        case .notInstalled, .failed:
+            return Color.red.opacity(theme.isDark ? 0.55 : 0.45)
+        case .installing:
+            return AppTheme.brandBlue.opacity(0.55)
+        }
     }
 }

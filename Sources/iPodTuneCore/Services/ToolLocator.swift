@@ -1,20 +1,27 @@
 import Foundation
 
-/// 定位系统或内置的 ffmpeg / ffprobe / ipodtune-gpod 可执行文件
+/// 定位系统或内置的 ffmpeg / ffprobe / ipodtune-gpod / brew 可执行文件
 public struct ToolLocator: Sendable {
     public let ffmpegURL: URL?
     public let ffprobeURL: URL?
     public let gpodHelperURL: URL?
+    public let brewURL: URL?
 
     public init(
         ffmpegURL: URL? = nil,
         ffprobeURL: URL? = nil,
-        gpodHelperURL: URL? = nil
+        gpodHelperURL: URL? = nil,
+        brewURL: URL? = nil,
+        autoDetect: Bool = true
     ) {
-        self.ffmpegURL = ffmpegURL ?? Self.findExecutable(named: "ffmpeg")
-        self.ffprobeURL = ffprobeURL ?? Self.findExecutable(named: "ffprobe")
-        self.gpodHelperURL = gpodHelperURL ?? Self.findExecutable(named: "ipodtune-gpod")
+        self.ffmpegURL = ffmpegURL ?? (autoDetect ? Self.findExecutable(named: "ffmpeg") : nil)
+        self.ffprobeURL = ffprobeURL ?? (autoDetect ? Self.findExecutable(named: "ffprobe") : nil)
+        self.gpodHelperURL = gpodHelperURL ?? (autoDetect ? Self.findExecutable(named: "ipodtune-gpod") : nil)
+        self.brewURL = brewURL ?? (autoDetect ? Self.findExecutable(named: "brew") : nil)
     }
+
+    /// 供单元测试模拟工具未安装状态
+    public static let empty = ToolLocator(autoDetect: false)
 
     public var isReady: Bool {
         ffmpegURL != nil && ffprobeURL != nil
@@ -22,6 +29,48 @@ public struct ToolLocator: Sendable {
 
     public var isGpodReady: Bool {
         gpodHelperURL != nil
+    }
+
+    /// 从 `ffmpeg -version` 输出首行解析版本号（如 `"ffmpeg version 7.1.1 Copyright ..."` -> `"v7.1.1"`）
+    public static func parseFFmpegVersion(from output: String) -> String? {
+        guard let firstLine = output
+            .split(whereSeparator: \.isNewline)
+            .first?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !firstLine.isEmpty else {
+            return nil
+        }
+        let tokens = firstLine.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard tokens.count >= 3, tokens[0].lowercased() == "ffmpeg", tokens[1].lowercased() == "version" else {
+            return nil
+        }
+        let rawVersion = tokens[2]
+        guard !rawVersion.isEmpty else { return nil }
+        return rawVersion.hasPrefix("v") ? rawVersion : "v\(rawVersion)"
+    }
+
+    /// 运行 `ffmpeg -version` 获取当前可执行文件版本
+    public static func detectFFmpegVersion(at ffmpegURL: URL) -> String? {
+        let process = Process()
+        process.executableURL = ffmpegURL
+        process.arguments = ["-version"]
+
+        let stdout = Pipe()
+        process.standardOutput = stdout
+        process.standardError = Pipe()
+
+        do {
+            try process.run()
+            let data = stdout.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0,
+                  let text = String(data: data, encoding: .utf8) else {
+                return nil
+            }
+            return parseFFmpegVersion(from: text)
+        } catch {
+            return nil
+        }
     }
 
     public static func findExecutable(named name: String) -> URL? {

@@ -280,7 +280,7 @@ public final class IPodSyncService: Sendable {
         }
 
         if !toExtract.isEmpty {
-            let probeService = MediaProbeService(locator: locator)
+            let probeService = MediaProbeService(locator: ToolLocator())
             var cacheDirty = false
 
             await withTaskGroup(of: (Int, String, HydratedTagEntry?).self) { group in

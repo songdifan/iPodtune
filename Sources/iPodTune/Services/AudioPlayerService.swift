@@ -73,7 +73,7 @@ final class AudioPlayerService: NSObject, AVAudioPlayerDelegate {
     private var player: AVAudioPlayer?
     private var progressTimer: Timer?
     private var loadTask: Task<Void, Never>?
-    private let locator: ToolLocator
+    var locator: ToolLocator
 
     private var previewCacheDir: URL {
         cacheRootDirectory.appendingPathComponent("PreviewCache", isDirectory: true)
