@@ -582,15 +582,6 @@ private struct SummaryBannerView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("转换完成：转码 \(summary.convertedCount) 首 · 直通 \(summary.copiedCount) 首" + (summary.failedCount > 0 ? " · 失败 \(summary.failedCount) 首" : ""))
                     .font(.system(size: 12, weight: .medium))
-                if summary.importedToMusicCount > 0 {
-                    Text("已自动导入 \(summary.importedToMusicCount) 首歌曲到「音乐」App")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                } else if let err = summary.musicImportError {
-                    Text("导入「音乐」App 提示：\(err)")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.orange)
-                }
             }
 
             Spacer()
@@ -625,6 +616,9 @@ struct MiniPlayerBar: View {
     let onPrevious: () -> Void
     let onNext: () -> Void
     let onClose: () -> Void
+    var showSyncToIPod: Bool = false
+    var isSyncingToIPod: Bool = false
+    var onSyncToIPod: (() -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var isScrubbing = false
@@ -729,6 +723,26 @@ struct MiniPlayerBar: View {
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .frame(width: 34, alignment: .leading)
+            }
+
+            if showSyncToIPod, let onSyncToIPod {
+                Button(action: onSyncToIPod) {
+                    HStack(spacing: 4) {
+                        if isSyncingToIPod {
+                            ProgressView()
+                                .controlSize(.mini)
+                        } else {
+                            Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                                .font(.system(size: 11))
+                        }
+                        Text("同步到 iPod")
+                            .font(.system(size: 10.5, weight: .medium))
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(isSyncingToIPod || player.isLoading)
+                .help("将当前播放进度写入 iPod 书签，并覆盖更新「继续播放」播放列表")
             }
 
             // 音量滑块

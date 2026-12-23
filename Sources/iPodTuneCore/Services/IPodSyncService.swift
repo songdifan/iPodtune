@@ -209,12 +209,17 @@ public final class IPodSyncService: Sendable {
                 trackNumber: raw.trackNr,
                 year: raw.year,
                 audioURL: audioURL,
-                artworkURL: artworkURL
+                artworkURL: artworkURL,
+                bookmarkTimeMs: raw.bookmarkTimeMs ?? 0,
+                rememberPlaybackPosition: raw.rememberPlaybackPosition ?? false
             )
         }
 
         // 自动从 M4A / 音频文件自身内嵌标签补全 iTunesCDB 中缺失的歌手与专辑信息
         let tracks = await hydrateMissingMetadata(tracks: rawTracks, cacheDirectory: cacheDirectory)
+        let playlists = (payload.playlists ?? []).map {
+            IPodPlaylistSummary(name: $0.name, trackCount: $0.trackCount)
+        }
 
         return ConnectedIPodState(
             id: "mount-\(mountURL.path)",
@@ -235,7 +240,8 @@ public final class IPodSyncService: Sendable {
             canWriteDatabase: payload.device.canWriteDatabase,
             isSilentMount: Self.isVolumeSilentNoBrowse(mountURL),
             isManuallyDisconnected: false,
-            tracks: tracks
+            tracks: tracks,
+            playlistSummaries: playlists
         )
     }
 
@@ -492,6 +498,56 @@ public final class IPodSyncService: Sendable {
             return count
         }
         return tracks.count
+    }
+
+    /// 同步单首歌曲的试听播放进度到 iPod（设置断点续播书签，并覆盖更新同名「继续播放」播放列表）
+    public func syncPlaybackProgressToIPod(
+        track: IPodLibraryTrack,
+        positionSeconds: Double,
+        connected: ConnectedIPodState,
+        cacheDirectory: URL,
+        playlistName: String = "继续播放",
+        clearPrevious: Bool = true
+    ) async throws -> Int {
+        guard let mountURL = connected.mountURL else {
+            throw IPodSyncError.deviceNotMounted
+        }
+        guard let helper = locator.gpodHelperURL else {
+            throw IPodSyncError.gpodHelperNotFound
+        }
+
+        let backupDir = cacheDirectory.appendingPathComponent("DBBackups", isDirectory: true)
+        try FileManager.default.createDirectory(at: backupDir, withIntermediateDirectories: true)
+
+        let bookmarkMs = max(0, Int((positionSeconds * 1000.0).rounded()))
+        let lines = [
+            "[progress]",
+            "dbid=\(track.dbid)",
+            "track_id=\(track.trackID)",
+            "bookmark_ms=\(bookmarkMs)",
+            "playlist_name=\(Self.escapeGKeyValue(playlistName))",
+            "clear_previous=\(clearPrevious ? "true" : "false")",
+            ""
+        ]
+
+        let specURL = cacheDirectory.appendingPathComponent("sync_progress_\(UUID().uuidString).ini")
+        try lines.joined(separator: "\n").write(to: specURL, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: specURL) }
+
+        let data = try await runProcess(
+            executableURL: helper,
+            arguments: [
+                "sync-progress",
+                "--mount", mountURL.path,
+                "--spec", specURL.path,
+                "--backup-dir", backupDir.path
+            ]
+        )
+        let out = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if let numStr = out.split(separator: " ").last, let ms = Int(numStr) {
+            return ms
+        }
+        return bookmarkMs
     }
 
     // MARK: - 5. 批量直接导入到 iPod（不兼容歌曲自动转换到缓存目录后导入，可选同时保存一份到 Mac）
@@ -932,6 +988,12 @@ private struct PreparedImportEntry {
 private struct GpodListPayload: Decodable {
     let device: GpodDeviceInfoDTO
     let tracks: [GpodTrackDTO]
+    let playlists: [GpodPlaylistDTO]?
+}
+
+private struct GpodPlaylistDTO: Decodable {
+    let name: String
+    let trackCount: Int
 }
 
 private struct GpodDeviceInfoDTO: Decodable {
@@ -964,6 +1026,8 @@ private struct GpodTrackDTO: Decodable {
     let year: Int
     let audioPath: String
     let artworkPath: String
+    let bookmarkTimeMs: Int?
+    let rememberPlaybackPosition: Bool?
 }
 
 private final class LockedDataBox: @unchecked Sendable {

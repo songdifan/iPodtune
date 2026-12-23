@@ -542,18 +542,35 @@ static int cmd_list(const char *mount_path, const char *art_cache_dir) {
             printf("\"trackNr\":%d,", tr->track_nr);
             printf("\"year\":%d,", tr->year);
             printf("\"audioPath\":"); print_json_escaped(audio_path ? audio_path : ""); printf(",");
-            printf("\"artworkPath\":"); print_json_escaped(art_path ? art_path : "");
+            printf("\"artworkPath\":"); print_json_escaped(art_path ? art_path : ""); printf(",");
+            printf("\"bookmarkTimeMs\":%u,", (unsigned int)tr->bookmark_time);
+            printf("\"rememberPlaybackPosition\":%s", tr->remember_playback_position ? "true" : "false");
             printf("}");
 
             g_free(audio_path);
             g_free(art_path);
         }
+
+        printf("],\"playlists\":[");
+        bool first_pl = true;
+        for (GList *pl_node = itdb->playlists; pl_node != NULL; pl_node = pl_node->next) {
+            Itdb_Playlist *pl = (Itdb_Playlist *)pl_node->data;
+            if (!pl || itdb_playlist_is_mpl(pl)) continue;
+            if (!first_pl) printf(",");
+            first_pl = false;
+            int cnt = itdb_playlist_tracks_number(pl);
+            printf("{\"name\":");
+            print_json_escaped(pl->name ? pl->name : "");
+            printf(",\"trackCount\":%d}", cnt);
+        }
+        printf("]}\n");
         itdb_free(itdb);
+        return 0;
     } else if (owned_dev && dev) {
         itdb_device_free(dev);
     }
 
-    printf("]}\n");
+    printf("],\"playlists\":[]}\n");
     return 0;
 }
 
@@ -967,6 +984,128 @@ static int cmd_delete(const char *mount_path, const char *spec_path, const char 
     return 0;
 }
 
+/* ==================== 子命令 5.6: sync-progress ==================== */
+static int cmd_sync_progress(const char *mount_path, const char *spec_path, const char *backup_dir) {
+    if (!mount_path || !spec_path) {
+        fprintf(stderr, "Missing --mount or --spec\n");
+        return 1;
+    }
+
+    backup_existing_databases(mount_path, backup_dir);
+
+    GKeyFile *kf = g_key_file_new();
+    GError *err = NULL;
+    if (!g_key_file_load_from_file(kf, spec_path, G_KEY_FILE_NONE, &err)) {
+        fprintf(stderr, "读取进度同步配置失败: %s\n", err ? err->message : "unknown");
+        if (err) g_error_free(err);
+        g_key_file_free(kf);
+        return 1;
+    }
+
+    gchar *dbid = g_key_file_get_string(kf, "progress", "dbid", NULL);
+    gint tid = g_key_file_get_integer(kf, "progress", "track_id", NULL);
+    guint64 bookmark_ms = (guint64)g_key_file_get_int64(kf, "progress", "bookmark_ms", NULL);
+    gchar *playlist_name = g_key_file_get_string(kf, "progress", "playlist_name", NULL);
+    if (!playlist_name || !playlist_name[0]) {
+        g_free(playlist_name);
+        playlist_name = g_strdup("继续播放");
+    }
+    gboolean clear_previous = TRUE;
+    if (g_key_file_has_key(kf, "progress", "clear_previous", NULL)) {
+        clear_previous = g_key_file_get_boolean(kf, "progress", "clear_previous", NULL);
+    }
+
+    Itdb_iTunesDB *itdb = itdb_parse(mount_path, &err);
+    if (!itdb) {
+        fprintf(stderr, "解析 iPod 数据库失败: %s\n", err ? err->message : "unknown");
+        if (err) g_error_free(err);
+        g_free(dbid);
+        g_free(playlist_name);
+        g_key_file_free(kf);
+        return 1;
+    }
+
+    Itdb_Track *target = NULL;
+    for (GList *l = itdb->tracks; l != NULL; l = l->next) {
+        Itdb_Track *tr = (Itdb_Track *)l->data;
+        if (!tr) continue;
+        char dbid_str[32];
+        snprintf(dbid_str, sizeof(dbid_str), "%llu", (unsigned long long)tr->dbid);
+        if (dbid && dbid[0] && strcmp(dbid, "0") != 0 && strcmp(dbid_str, dbid) == 0) {
+            target = tr;
+            break;
+        }
+        if (tid > 0 && (gint)tr->id == tid) {
+            target = tr;
+        }
+    }
+
+    if (!target) {
+        fprintf(stderr, "未在 iPod 数据库中找到目标歌曲\n");
+        itdb_free(itdb);
+        g_free(dbid);
+        g_free(playlist_name);
+        g_key_file_free(kf);
+        return 1;
+    }
+
+    /* 查找同名「继续播放」普通播放列表；若存在则直接复用并清空旧曲目 */
+    Itdb_Playlist *pl = NULL;
+    for (GList *pl_node = itdb->playlists; pl_node != NULL; pl_node = pl_node->next) {
+        Itdb_Playlist *candidate = (Itdb_Playlist *)pl_node->data;
+        if (!candidate || itdb_playlist_is_mpl(candidate)) continue;
+        if (candidate->name && strcmp(candidate->name, playlist_name) == 0) {
+            pl = candidate;
+            break;
+        }
+    }
+
+    if (pl) {
+        GList *existing = g_list_copy(pl->members);
+        for (GList *m = existing; m != NULL; m = m->next) {
+            Itdb_Track *old_tr = (Itdb_Track *)m->data;
+            if (!old_tr) continue;
+            itdb_playlist_remove_track(pl, old_tr);
+            if (clear_previous && old_tr != target) {
+                old_tr->bookmark_time = 0;
+                old_tr->remember_playback_position = 0;
+                old_tr->time_modified = time(NULL);
+            }
+        }
+        g_list_free(existing);
+    } else {
+        pl = itdb_playlist_new(playlist_name, FALSE);
+        itdb_playlist_add(itdb, pl, 1);
+    }
+
+    target->bookmark_time = (guint32)bookmark_ms;
+    target->remember_playback_position = 1;
+    target->time_played = time(NULL);
+    target->time_modified = time(NULL);
+    itdb_playlist_add_track(pl, target, -1);
+
+    itdb_start_sync(itdb);
+    if (!itdb_write(itdb, &err)) {
+        fprintf(stderr, "写回播放进度到 iPod 数据库失败: %s\n", err ? err->message : "unknown");
+        if (err) g_error_free(err);
+        itdb_stop_sync(itdb);
+        itdb_free(itdb);
+        g_free(dbid);
+        g_free(playlist_name);
+        g_key_file_free(kf);
+        return 1;
+    }
+    itdb_stop_sync(itdb);
+    sync();
+
+    itdb_free(itdb);
+    g_free(dbid);
+    g_free(playlist_name);
+    g_key_file_free(kf);
+    printf("SYNC_PROGRESS_OK %llu\n", (unsigned long long)bookmark_ms);
+    return 0;
+}
+
 /* ==================== 子命令 6: init-mock ==================== */
 static int cmd_init_mock(const char *mount_path, const char *model_num, const char *name) {
     if (!mount_path) {
@@ -986,7 +1125,7 @@ static int cmd_init_mock(const char *mount_path, const char *model_num, const ch
 
 int main(int argc, char **argv) {
     if (argc < 2) {
-        fprintf(stderr, "Usage: ipodtune-gpod <usb-probe|usb-remount|list|import|repair-tags|delete|init-mock> [options]\n");
+        fprintf(stderr, "Usage: ipodtune-gpod <usb-probe|usb-remount|list|import|repair-tags|delete|sync-progress|init-mock> [options]\n");
         return 1;
     }
 
@@ -1037,6 +1176,16 @@ int main(int argc, char **argv) {
             else if (strcmp(argv[i], "--backup-dir") == 0) backup_dir = argv[++i];
         }
         return cmd_delete(mount_path, spec_path, backup_dir);
+    } else if (strcmp(cmd, "sync-progress") == 0) {
+        const char *mount_path = NULL;
+        const char *spec_path = NULL;
+        const char *backup_dir = NULL;
+        for (int i = 2; i + 1 < argc; i++) {
+            if (strcmp(argv[i], "--mount") == 0) mount_path = argv[++i];
+            else if (strcmp(argv[i], "--spec") == 0) spec_path = argv[++i];
+            else if (strcmp(argv[i], "--backup-dir") == 0) backup_dir = argv[++i];
+        }
+        return cmd_sync_progress(mount_path, spec_path, backup_dir);
     } else if (strcmp(cmd, "init-mock") == 0) {
         const char *mount_path = NULL;
         const char *model_num = NULL;

@@ -53,7 +53,10 @@ struct ContentView: View {
                             canSkip: viewModel.canSkipPlayback,
                             onPrevious: { viewModel.playPreviousTrack() },
                             onNext: { viewModel.playNextTrack() },
-                            onClose: { viewModel.audioPlayer.stop() }
+                            onClose: { viewModel.audioPlayer.stop() },
+                            showSyncToIPod: viewModel.currentPlayingDeviceTrack != nil,
+                            isSyncingToIPod: viewModel.isSyncingPlaybackProgress,
+                            onSyncToIPod: { viewModel.syncCurrentPlaybackProgressToIPod() }
                         )
                     }
                 }

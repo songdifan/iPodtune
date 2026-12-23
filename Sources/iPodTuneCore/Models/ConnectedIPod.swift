@@ -112,6 +112,17 @@ public struct USBIPodPresence: Codable, Hashable, Sendable {
     }
 }
 
+/// iPod 播放列表摘要
+public struct IPodPlaylistSummary: Codable, Hashable, Sendable {
+    public let name: String
+    public let trackCount: Int
+
+    public init(name: String, trackCount: Int) {
+        self.name = name
+        self.trackCount = trackCount
+    }
+}
+
 /// iPod 设备内部曲库中的单首歌曲
 public struct IPodLibraryTrack: Identifiable, Hashable, Sendable {
     public let id: UUID
@@ -130,6 +141,8 @@ public struct IPodLibraryTrack: Identifiable, Hashable, Sendable {
     public let year: Int
     public let audioURL: URL?
     public let artworkURL: URL?
+    public let bookmarkTimeMs: Int
+    public let rememberPlaybackPosition: Bool
     public var isMetadataHydratedFromFile: Bool
 
     public init(
@@ -149,6 +162,8 @@ public struct IPodLibraryTrack: Identifiable, Hashable, Sendable {
         year: Int = 0,
         audioURL: URL?,
         artworkURL: URL?,
+        bookmarkTimeMs: Int = 0,
+        rememberPlaybackPosition: Bool = false,
         isMetadataHydratedFromFile: Bool = false
     ) {
         self.id = id
@@ -167,6 +182,8 @@ public struct IPodLibraryTrack: Identifiable, Hashable, Sendable {
         self.year = year
         self.audioURL = audioURL
         self.artworkURL = artworkURL
+        self.bookmarkTimeMs = bookmarkTimeMs
+        self.rememberPlaybackPosition = rememberPlaybackPosition
         self.isMetadataHydratedFromFile = isMetadataHydratedFromFile
     }
 
@@ -235,6 +252,7 @@ public struct ConnectedIPodState: Identifiable, Hashable, Sendable {
     public let isSilentMount: Bool
     public let isManuallyDisconnected: Bool
     public let tracks: [IPodLibraryTrack]
+    public let playlistSummaries: [IPodPlaylistSummary]
 
     public init(
         id: String,
@@ -255,7 +273,8 @@ public struct ConnectedIPodState: Identifiable, Hashable, Sendable {
         canWriteDatabase: Bool = true,
         isSilentMount: Bool = false,
         isManuallyDisconnected: Bool = false,
-        tracks: [IPodLibraryTrack] = []
+        tracks: [IPodLibraryTrack] = [],
+        playlistSummaries: [IPodPlaylistSummary] = []
     ) {
         self.id = id
         self.mountURL = mountURL
@@ -276,6 +295,7 @@ public struct ConnectedIPodState: Identifiable, Hashable, Sendable {
         self.isSilentMount = isSilentMount
         self.isManuallyDisconnected = isManuallyDisconnected
         self.tracks = tracks
+        self.playlistSummaries = playlistSummaries
     }
 
     public var isMounted: Bool { mountURL != nil }

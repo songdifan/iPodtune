@@ -9,8 +9,6 @@ struct ConversionSummary: Identifiable {
     let convertedCount: Int
     let copiedCount: Int
     let failedCount: Int
-    let importedToMusicCount: Int
-    let musicImportError: String?
 }
 
 enum MainWorkspaceMode: String, CaseIterable, Identifiable {
@@ -81,6 +79,7 @@ final class AppViewModel {
     var isRemountingDevice: Bool = false
     var isRepairingDeviceTags: Bool = false
     var isDeletingDeviceTracks: Bool = false
+    var isSyncingPlaybackProgress: Bool = false
     var pendingDeleteTracks: [IPodLibraryTrack] = []
     var isShowingDeleteConfirmation: Bool = false
     var deviceTrackSearchText: String = ""
@@ -580,18 +579,87 @@ final class AppViewModel {
 
     func ejectActiveDevice() {
         guard let dev = activeConnectedIPod, dev.isMounted else { return }
+
+        let trackToSync = config.autoSyncPlaybackProgressOnEject ? currentPlayingDeviceTrack : nil
+        let positionToSync = audioPlayer.currentTime
+
         if playbackSource == .deviceLibrary {
             audioPlayer.stop()
         }
         deviceErrorMessage = nil
+        let sync = self.syncService
+        let cacheDir = self.config.cacheDirectory
+
         Task {
             do {
-                try await syncService.disconnectIPod(dev)
-                self.statusNotice = "已安全断开 \(dev.recognizedDevice.name)，现在可直接拔下 USB 数据线"
+                var syncedSummary: String? = nil
+                if let track = trackToSync, positionToSync >= 1.0 {
+                    self.isSyncingPlaybackProgress = true
+                    defer { self.isSyncingPlaybackProgress = false }
+                    let ms = try await sync.syncPlaybackProgressToIPod(
+                        track: track,
+                        positionSeconds: positionToSync,
+                        connected: dev,
+                        cacheDirectory: cacheDir
+                    )
+                    let sec = ms / 1000
+                    syncedSummary = String(format: "%d:%02d", sec / 60, sec % 60)
+                }
+
+                try await sync.disconnectIPod(dev)
+                if let timeText = syncedSummary {
+                    self.statusNotice = "已同步播放进度（\(timeText)）到「继续播放」并安全断开 \(dev.recognizedDevice.name)"
+                } else {
+                    self.statusNotice = "已安全断开 \(dev.recognizedDevice.name)，现在可直接拔下 USB 数据线"
+                }
                 try? await Task.sleep(nanoseconds: 600_000_000)
                 await self.refreshConnectedDevices(autoSelectIfFound: false)
             } catch {
                 self.deviceErrorMessage = "安全断开设备失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    var currentPlayingDeviceTrack: IPodLibraryTrack? {
+        guard playbackSource == .deviceLibrary,
+              let playingID = audioPlayer.currentTrackID,
+              let dev = activeConnectedIPod,
+              dev.isMounted else {
+            return nil
+        }
+        return dev.tracks.first(where: { $0.id == playingID })
+    }
+
+    func syncCurrentPlaybackProgressToIPod() {
+        guard let connected = activeConnectedIPod,
+              connected.isMounted,
+              let track = currentPlayingDeviceTrack,
+              !isSyncingPlaybackProgress,
+              !isDeletingDeviceTracks,
+              !isImportingToDevice else {
+            return
+        }
+
+        let position = audioPlayer.currentTime
+        isSyncingPlaybackProgress = true
+        deviceErrorMessage = nil
+        let sync = self.syncService
+        let cacheDir = self.config.cacheDirectory
+
+        Task {
+            defer { self.isSyncingPlaybackProgress = false }
+            do {
+                let ms = try await sync.syncPlaybackProgressToIPod(
+                    track: track,
+                    positionSeconds: position,
+                    connected: connected,
+                    cacheDirectory: cacheDir
+                )
+                let sec = ms / 1000
+                let timeText = String(format: "%d:%02d", sec / 60, sec % 60)
+                self.statusNotice = "已将「\(track.displayTitle)」播放进度（\(timeText)）同步到 iPod「继续播放」列表"
+            } catch {
+                self.deviceErrorMessage = "同步播放进度失败：\(error.localizedDescription)"
             }
         }
     }
@@ -1132,22 +1200,12 @@ final class AppViewModel {
                 }
             }
 
-            var importedCount = 0
-            var musicError: String?
-            if currentConfig.importToAppleMusic && !completedOutputURLs.isEmpty && !Task.isCancelled {
-                let res = await AppleMusicImporter.importFiles(completedOutputURLs)
-                importedCount = res.imported
-                musicError = res.errorMessage
-            }
-
             self.isConverting = false
             self.conversionTask = nil
             self.lastSummary = ConversionSummary(
                 convertedCount: convertedCount,
                 copiedCount: copiedCount,
-                failedCount: failedCount,
-                importedToMusicCount: importedCount,
-                musicImportError: musicError
+                failedCount: failedCount
             )
         }
     }

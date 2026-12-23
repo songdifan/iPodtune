@@ -236,8 +236,50 @@ final class IPodDirectSyncTests: XCTestCase {
         let cacheContents = (try? FileManager.default.contentsOfDirectory(atPath: customCache.path)) ?? []
         XCTAssertFalse(cacheContents.contains { $0.hasPrefix("ImportBatch-") }, "导入完成后应自动清理临时批次缓存")
 
-        // 8. 验证删除曲目：删除其中 1 首并校验数据库与磁盘文件均已移除
-        let targetToDelete = try XCTUnwrap(reloaded.tracks.first(where: { $0.title == "晴天高解析测试" }))
+        // 8. 验证播放进度同步与「继续播放」播放列表覆盖更新
+        let track1 = try XCTUnwrap(reloaded.tracks.first(where: { $0.title == "晴天高解析测试" }))
+        let track2 = try XCTUnwrap(reloaded.tracks.first(where: { $0.title == "直传测试单曲" }))
+
+        let syncedMs1 = try await syncService.syncPlaybackProgressToIPod(
+            track: track1,
+            positionSeconds: 45.5,
+            connected: reloaded,
+            cacheDirectory: customCache
+        )
+        XCTAssertEqual(syncedMs1, 45500)
+
+        let afterSync1Opt = await syncService.loadMountedIPod(mountURL: mockMount, cacheDirectory: customCache)
+        let afterSync1 = try XCTUnwrap(afterSync1Opt)
+        let continuePlaylists1 = afterSync1.playlistSummaries.filter { $0.name == "继续播放" }
+        XCTAssertEqual(continuePlaylists1.count, 1, "应只创建一个「继续播放」播放列表")
+        XCTAssertEqual(continuePlaylists1.first?.trackCount, 1)
+        let reloadedTrack1 = try XCTUnwrap(afterSync1.tracks.first(where: { $0.dbid == track1.dbid }))
+        XCTAssertEqual(reloadedTrack1.bookmarkTimeMs, 45500)
+        XCTAssertTrue(reloadedTrack1.rememberPlaybackPosition)
+
+        // 第二次同步另一首歌：应覆盖同一「继续播放」列表，并清理上一首歌的书签标记
+        let syncedMs2 = try await syncService.syncPlaybackProgressToIPod(
+            track: track2,
+            positionSeconds: 78.2,
+            connected: afterSync1,
+            cacheDirectory: customCache
+        )
+        XCTAssertEqual(syncedMs2, 78200)
+
+        let afterSync2Opt = await syncService.loadMountedIPod(mountURL: mockMount, cacheDirectory: customCache)
+        let afterSync2 = try XCTUnwrap(afterSync2Opt)
+        let continuePlaylists2 = afterSync2.playlistSummaries.filter { $0.name == "继续播放" }
+        XCTAssertEqual(continuePlaylists2.count, 1, "第二次同步应直接覆盖同一个「继续播放」列表，不能重复生成")
+        XCTAssertEqual(continuePlaylists2.first?.trackCount, 1)
+        let reloadedTrack1After2 = try XCTUnwrap(afterSync2.tracks.first(where: { $0.dbid == track1.dbid }))
+        let reloadedTrack2After2 = try XCTUnwrap(afterSync2.tracks.first(where: { $0.dbid == track2.dbid }))
+        XCTAssertEqual(reloadedTrack1After2.bookmarkTimeMs, 0)
+        XCTAssertFalse(reloadedTrack1After2.rememberPlaybackPosition)
+        XCTAssertEqual(reloadedTrack2After2.bookmarkTimeMs, 78200)
+        XCTAssertTrue(reloadedTrack2After2.rememberPlaybackPosition)
+
+        // 9. 验证删除曲目：删除其中 1 首并校验数据库与磁盘文件均已移除
+        let targetToDelete = reloadedTrack1After2
         let deletedAudioURL = try XCTUnwrap(targetToDelete.audioURL)
         XCTAssertTrue(FileManager.default.fileExists(atPath: deletedAudioURL.path))
 
