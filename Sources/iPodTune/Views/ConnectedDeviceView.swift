@@ -13,6 +13,19 @@ struct ConnectedDeviceView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if viewModel.isDeletingDeviceTracks {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("正在从 iPod 删除歌曲并更新数据库…")
+                        .font(.system(size: 12, weight: .medium))
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(Color.red.opacity(0.10))
+            }
+
             if let errorMsg = viewModel.deviceErrorMessage {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -84,6 +97,16 @@ struct ConnectedDeviceView: View {
             }
         }
         .background(theme.windowBackground)
+        .alert(deleteConfirmationTitle, isPresented: $viewModel.isShowingDeleteConfirmation) {
+            Button("确认删除", role: .destructive) {
+                viewModel.confirmDeletePendingDeviceTracks()
+            }
+            Button("取消", role: .cancel) {
+                viewModel.cancelPendingDeviceDelete()
+            }
+        } message: {
+            Text(deleteConfirmationMessage)
+        }
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             guard viewModel.activeConnectedIPod?.isMounted == true else { return false }
             return handleDrop(providers: providers)
@@ -465,7 +488,8 @@ struct ConnectedDeviceView: View {
     }
 
     private func trackListScrollView(tracks: [IPodLibraryTrack], showArtwork: Bool) -> some View {
-        ScrollView {
+        let actionDisabled = viewModel.isDeletingDeviceTracks || viewModel.isImportingToDevice
+        return ScrollView {
             LazyVStack(spacing: 6) {
                 ForEach(tracks) { track in
                     DeviceTrackRowView(
@@ -474,8 +498,10 @@ struct ConnectedDeviceView: View {
                         isCurrentTrack: viewModel.audioPlayer.currentTrackID == track.id,
                         isPlaying: viewModel.audioPlayer.currentTrackID == track.id && viewModel.audioPlayer.isPlaying,
                         isLoading: viewModel.audioPlayer.currentTrackID == track.id && viewModel.audioPlayer.isLoading,
+                        isActionDisabled: actionDisabled,
                         onTogglePlay: { viewModel.togglePlayback(for: track) },
                         onReveal: { viewModel.revealDeviceTrackInFinder(track) },
+                        onDelete: { viewModel.requestDeleteDeviceTrack(track) },
                         loadFallbackArtwork: { await viewModel.loadEmbeddedArtworkIfNeeded(for: track) }
                     )
                 }
@@ -524,7 +550,9 @@ struct ConnectedDeviceView: View {
                         group: active,
                         isAlbumMode: isAlbumMode,
                         showArtwork: showArtwork,
+                        isActionDisabled: viewModel.isDeletingDeviceTracks || viewModel.isImportingToDevice,
                         onPlayAll: { viewModel.playDeviceGroup(active) },
+                        onDeleteAll: { viewModel.requestDeleteDeviceGroup(active) },
                         loadFallbackArtwork: {
                             guard let tr = active.artworkTrack else { return nil }
                             return await viewModel.loadEmbeddedArtworkIfNeeded(for: tr)
@@ -561,6 +589,21 @@ struct ConnectedDeviceView: View {
             .buttonStyle(.borderedProminent)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var deleteConfirmationTitle: String {
+        let count = viewModel.pendingDeleteTracks.count
+        if count == 1, let first = viewModel.pendingDeleteTracks.first {
+            return "确认从 iPod 删除「\(first.displayTitle)」？"
+        }
+        return "确认从 iPod 删除选中的 \(count) 首歌曲？"
+    }
+
+    private var deleteConfirmationMessage: String {
+        let deviceName = viewModel.activeConnectedIPod?.volumeName.isEmpty == false
+            ? (viewModel.activeConnectedIPod?.volumeName ?? "iPod")
+            : (viewModel.activeConnectedIPod?.recognizedDevice.name ?? "iPod")
+        return "此操作将从「\(deviceName)」曲库和设备存储中永久移除所选歌曲文件（写入前会自动备份 iTunesDB），删除后无法撤销。"
     }
 
     private func formatBytes(_ bytes: Int64) -> String {
@@ -612,8 +655,10 @@ private struct DeviceTrackRowView: View {
     let isCurrentTrack: Bool
     let isPlaying: Bool
     let isLoading: Bool
+    let isActionDisabled: Bool
     let onTogglePlay: () -> Void
     let onReveal: () -> Void
+    let onDelete: () -> Void
     let loadFallbackArtwork: () async -> URL?
 
     @Environment(\.colorScheme) private var colorScheme
@@ -688,7 +733,22 @@ private struct DeviceTrackRowView: View {
                     .buttonStyle(.borderless)
                     .help("在访达中定位设备内的音频文件")
                 }
+
+                Button(action: onDelete) {
+                    Image(systemName: "trash")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.red.opacity(isActionDisabled ? 0.35 : 0.85))
+                }
+                .buttonStyle(.borderless)
+                .disabled(isActionDisabled)
+                .help("从 iPod 删除此歌曲")
             }
+        }
+        .contextMenu {
+            Button(role: .destructive, action: onDelete) {
+                Label("从 iPod 删除…", systemImage: "trash")
+            }
+            .disabled(isActionDisabled)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -822,7 +882,9 @@ private struct DeviceGroupHeaderCardView: View {
     let group: DeviceTrackGroup
     let isAlbumMode: Bool
     let showArtwork: Bool
+    let isActionDisabled: Bool
     let onPlayAll: () -> Void
+    let onDeleteAll: () -> Void
     let loadFallbackArtwork: () async -> URL?
 
     @State private var fallbackArtworkURL: URL?
@@ -872,13 +934,24 @@ private struct DeviceGroupHeaderCardView: View {
 
             Spacer(minLength: 8)
 
-            Button(action: onPlayAll) {
-                Label(isAlbumMode ? "播放专辑" : "播放全部", systemImage: "play.fill")
-                    .font(.system(size: 12, weight: .medium))
+            HStack(spacing: 8) {
+                Button(action: onDeleteAll) {
+                    Label(isAlbumMode ? "删除专辑" : "删除全部", systemImage: "trash")
+                        .font(.system(size: 12, weight: .medium))
+                }
+                .buttonStyle(.bordered)
+                .tint(.red)
+                .controlSize(.small)
+                .disabled(group.tracks.isEmpty || isActionDisabled)
+
+                Button(action: onPlayAll) {
+                    Label(isAlbumMode ? "播放专辑" : "播放全部", systemImage: "play.fill")
+                        .font(.system(size: 12, weight: .medium))
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(group.tracks.isEmpty)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-            .disabled(group.tracks.isEmpty)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)

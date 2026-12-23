@@ -848,6 +848,125 @@ static int cmd_repair_tags(const char *mount_path, const char *spec_path, const 
     return 0;
 }
 
+/* ==================== 子命令 5.5: delete ==================== */
+static int cmd_delete(const char *mount_path, const char *spec_path, const char *backup_dir) {
+    if (!mount_path || !spec_path) {
+        fprintf(stderr, "Missing --mount or --spec\n");
+        return 1;
+    }
+
+    backup_existing_databases(mount_path, backup_dir);
+
+    GKeyFile *kf = g_key_file_new();
+    GError *err = NULL;
+    if (!g_key_file_load_from_file(kf, spec_path, G_KEY_FILE_NONE, &err)) {
+        fprintf(stderr, "读取删除清单失败: %s\n", err ? err->message : "unknown");
+        if (err) g_error_free(err);
+        g_key_file_free(kf);
+        return 1;
+    }
+
+    GHashTable *target_dbids = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    GHashTable *target_tids = g_hash_table_new(g_direct_hash, g_direct_equal);
+
+    gsize group_count = 0;
+    gchar **groups = g_key_file_get_groups(kf, &group_count);
+    for (gsize i = 0; i < group_count; i++) {
+        gchar *dbid = g_key_file_get_string(kf, groups[i], "dbid", NULL);
+        if (dbid && dbid[0] && strcmp(dbid, "0") != 0) {
+            g_hash_table_add(target_dbids, dbid);
+        } else {
+            g_free(dbid);
+        }
+        gint tid = g_key_file_get_integer(kf, groups[i], "track_id", NULL);
+        if (tid > 0) {
+            g_hash_table_add(target_tids, GINT_TO_POINTER(tid));
+        }
+    }
+
+    Itdb_iTunesDB *itdb = itdb_parse(mount_path, &err);
+    if (!itdb) {
+        fprintf(stderr, "解析 iPod 数据库失败: %s\n", err ? err->message : "unknown");
+        if (err) g_error_free(err);
+        g_hash_table_destroy(target_dbids);
+        g_hash_table_destroy(target_tids);
+        g_strfreev(groups);
+        g_key_file_free(kf);
+        return 1;
+    }
+
+    GPtrArray *to_delete = g_ptr_array_new();
+    for (GList *l = itdb->tracks; l != NULL; l = l->next) {
+        Itdb_Track *tr = (Itdb_Track *)l->data;
+        if (!tr) continue;
+        char dbid_str[32];
+        snprintf(dbid_str, sizeof(dbid_str), "%llu", (unsigned long long)tr->dbid);
+        gboolean match_dbid = (tr->dbid != 0) && g_hash_table_contains(target_dbids, dbid_str);
+        gboolean match_tid = (tr->id > 0) && g_hash_table_contains(target_tids, GINT_TO_POINTER((gint)tr->id));
+        if (match_dbid || match_tid) {
+            g_ptr_array_add(to_delete, tr);
+        }
+    }
+
+    GPtrArray *files_to_unlink = g_ptr_array_new_with_free_func(g_free);
+    int deleted = 0;
+
+    for (guint i = 0; i < to_delete->len; i++) {
+        Itdb_Track *tr = (Itdb_Track *)g_ptr_array_index(to_delete, i);
+        gchar *filepath = itdb_filename_on_ipod(tr);
+        if (filepath && filepath[0]) {
+            g_ptr_array_add(files_to_unlink, filepath);
+        } else {
+            g_free(filepath);
+        }
+
+        for (GList *pl_node = itdb->playlists; pl_node != NULL; pl_node = pl_node->next) {
+            Itdb_Playlist *pl = (Itdb_Playlist *)pl_node->data;
+            if (pl && itdb_playlist_contains_track(pl, tr)) {
+                itdb_playlist_remove_track(pl, tr);
+            }
+        }
+        itdb_track_remove(tr);
+        deleted++;
+    }
+
+    if (deleted > 0) {
+        itdb_start_sync(itdb);
+        if (!itdb_write(itdb, &err)) {
+            fprintf(stderr, "写回删除后的 iPod 数据库失败: %s\n", err ? err->message : "unknown");
+            if (err) g_error_free(err);
+            itdb_stop_sync(itdb);
+            itdb_free(itdb);
+            g_ptr_array_free(files_to_unlink, TRUE);
+            g_ptr_array_free(to_delete, TRUE);
+            g_hash_table_destroy(target_dbids);
+            g_hash_table_destroy(target_tids);
+            g_strfreev(groups);
+            g_key_file_free(kf);
+            return 1;
+        }
+        itdb_stop_sync(itdb);
+        sync();
+
+        for (guint i = 0; i < files_to_unlink->len; i++) {
+            const gchar *path = (const gchar *)g_ptr_array_index(files_to_unlink, i);
+            if (path) {
+                unlink(path);
+            }
+        }
+    }
+
+    itdb_free(itdb);
+    g_ptr_array_free(files_to_unlink, TRUE);
+    g_ptr_array_free(to_delete, TRUE);
+    g_hash_table_destroy(target_dbids);
+    g_hash_table_destroy(target_tids);
+    g_strfreev(groups);
+    g_key_file_free(kf);
+    printf("DELETED_OK %d\n", deleted);
+    return 0;
+}
+
 /* ==================== 子命令 6: init-mock ==================== */
 static int cmd_init_mock(const char *mount_path, const char *model_num, const char *name) {
     if (!mount_path) {
@@ -867,7 +986,7 @@ static int cmd_init_mock(const char *mount_path, const char *model_num, const ch
 
 int main(int argc, char **argv) {
     if (argc < 2) {
-        fprintf(stderr, "Usage: ipodtune-gpod <usb-probe|usb-remount|list|import|init-mock> [options]\n");
+        fprintf(stderr, "Usage: ipodtune-gpod <usb-probe|usb-remount|list|import|repair-tags|delete|init-mock> [options]\n");
         return 1;
     }
 
@@ -908,6 +1027,16 @@ int main(int argc, char **argv) {
             else if (strcmp(argv[i], "--backup-dir") == 0) backup_dir = argv[++i];
         }
         return cmd_repair_tags(mount_path, spec_path, backup_dir);
+    } else if (strcmp(cmd, "delete") == 0) {
+        const char *mount_path = NULL;
+        const char *spec_path = NULL;
+        const char *backup_dir = NULL;
+        for (int i = 2; i + 1 < argc; i++) {
+            if (strcmp(argv[i], "--mount") == 0) mount_path = argv[++i];
+            else if (strcmp(argv[i], "--spec") == 0) spec_path = argv[++i];
+            else if (strcmp(argv[i], "--backup-dir") == 0) backup_dir = argv[++i];
+        }
+        return cmd_delete(mount_path, spec_path, backup_dir);
     } else if (strcmp(cmd, "init-mock") == 0) {
         const char *mount_path = NULL;
         const char *model_num = NULL;

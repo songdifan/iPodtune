@@ -235,6 +235,24 @@ final class IPodDirectSyncTests: XCTestCase {
         // 7. 校验自定义缓存目录中的临时 ImportBatch 已被清理
         let cacheContents = (try? FileManager.default.contentsOfDirectory(atPath: customCache.path)) ?? []
         XCTAssertFalse(cacheContents.contains { $0.hasPrefix("ImportBatch-") }, "导入完成后应自动清理临时批次缓存")
+
+        // 8. 验证删除曲目：删除其中 1 首并校验数据库与磁盘文件均已移除
+        let targetToDelete = try XCTUnwrap(reloaded.tracks.first(where: { $0.title == "晴天高解析测试" }))
+        let deletedAudioURL = try XCTUnwrap(targetToDelete.audioURL)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: deletedAudioURL.path))
+
+        let deletedCount = try await syncService.deleteTracksFromIPod(
+            tracks: [targetToDelete],
+            connected: reloaded,
+            cacheDirectory: customCache
+        )
+        XCTAssertEqual(deletedCount, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: deletedAudioURL.path), "删除后应同步清理设备磁盘上的音频文件")
+
+        let afterDeleteOpt = await syncService.loadMountedIPod(mountURL: mockMount, cacheDirectory: customCache)
+        let afterDelete = try XCTUnwrap(afterDeleteOpt)
+        XCTAssertEqual(afterDelete.tracks.count, 1)
+        XCTAssertEqual(afterDelete.tracks.first?.title, "直传测试单曲")
     }
 
     func testLargeProcessOutputNeverDeadlocksAndLiveScanWorks() async throws {

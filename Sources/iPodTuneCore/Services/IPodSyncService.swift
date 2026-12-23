@@ -449,6 +449,51 @@ public final class IPodSyncService: Sendable {
         return targets.count
     }
 
+    /// 从 iPod 机身数据库与磁盘空间中永久删除指定曲目（删除前自动备份数据库）
+    public func deleteTracksFromIPod(
+        tracks: [IPodLibraryTrack],
+        connected: ConnectedIPodState,
+        cacheDirectory: URL
+    ) async throws -> Int {
+        guard let mountURL = connected.mountURL else {
+            throw IPodSyncError.deviceNotMounted
+        }
+        guard let helper = locator.gpodHelperURL else {
+            throw IPodSyncError.gpodHelperNotFound
+        }
+        guard !tracks.isEmpty else { return 0 }
+
+        let backupDir = cacheDirectory.appendingPathComponent("DBBackups", isDirectory: true)
+        try FileManager.default.createDirectory(at: backupDir, withIntermediateDirectories: true)
+
+        var lines: [String] = []
+        for (idx, tr) in tracks.enumerated() {
+            lines.append("[delete_\(idx)]")
+            lines.append("dbid=\(tr.dbid)")
+            lines.append("track_id=\(tr.trackID)")
+            lines.append("")
+        }
+
+        let specURL = cacheDirectory.appendingPathComponent("delete_tracks_\(UUID().uuidString).ini")
+        try lines.joined(separator: "\n").write(to: specURL, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: specURL) }
+
+        let data = try await runProcess(
+            executableURL: helper,
+            arguments: [
+                "delete",
+                "--mount", mountURL.path,
+                "--spec", specURL.path,
+                "--backup-dir", backupDir.path
+            ]
+        )
+        let out = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if let numStr = out.split(separator: " ").last, let count = Int(numStr) {
+            return count
+        }
+        return tracks.count
+    }
+
     // MARK: - 5. 批量直接导入到 iPod（不兼容歌曲自动转换到缓存目录后导入，可选同时保存一份到 Mac）
 
     public func importTracksToIPod(

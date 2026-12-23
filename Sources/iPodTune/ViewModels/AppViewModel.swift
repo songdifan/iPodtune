@@ -80,6 +80,9 @@ final class AppViewModel {
     var isScanningDevices: Bool = false
     var isRemountingDevice: Bool = false
     var isRepairingDeviceTags: Bool = false
+    var isDeletingDeviceTracks: Bool = false
+    var pendingDeleteTracks: [IPodLibraryTrack] = []
+    var isShowingDeleteConfirmation: Bool = false
     var deviceTrackSearchText: String = ""
     var deviceBrowseMode: DeviceLibraryBrowseMode = .allTracks
     var deviceSortField: DeviceTrackSortField = .defaultOrder
@@ -803,6 +806,61 @@ final class AppViewModel {
         deviceImportTask?.cancel()
         isImportingToDevice = false
         deviceImportStatusText = "已取消导入"
+    }
+
+    // MARK: - 从 iPod 曲库删除歌曲（带二次确认）
+
+    func requestDeleteDeviceTrack(_ track: IPodLibraryTrack) {
+        guard !isDeletingDeviceTracks && !isImportingToDevice else { return }
+        pendingDeleteTracks = [track]
+        isShowingDeleteConfirmation = true
+    }
+
+    func requestDeleteDeviceGroup(_ group: DeviceTrackGroup) {
+        guard !isDeletingDeviceTracks && !isImportingToDevice && !group.tracks.isEmpty else { return }
+        pendingDeleteTracks = group.tracks
+        isShowingDeleteConfirmation = true
+    }
+
+    func cancelPendingDeviceDelete() {
+        pendingDeleteTracks = []
+        isShowingDeleteConfirmation = false
+    }
+
+    func confirmDeletePendingDeviceTracks() {
+        let targets = pendingDeleteTracks
+        pendingDeleteTracks = []
+        isShowingDeleteConfirmation = false
+
+        guard let connected = activeConnectedIPod, connected.isMounted, !targets.isEmpty else { return }
+        guard !isDeletingDeviceTracks && !isImportingToDevice else { return }
+
+        if let playingID = audioPlayer.currentTrackID,
+           targets.contains(where: { $0.id == playingID }) {
+            audioPlayer.stop()
+        }
+
+        isDeletingDeviceTracks = true
+        deviceErrorMessage = nil
+
+        let sync = self.syncService
+        let cacheDir = config.cacheDirectory
+        let deviceName = connected.volumeName.isEmpty ? connected.recognizedDevice.name : connected.volumeName
+
+        Task {
+            defer { self.isDeletingDeviceTracks = false }
+            do {
+                let deletedCount = try await sync.deleteTracksFromIPod(
+                    tracks: targets,
+                    connected: connected,
+                    cacheDirectory: cacheDir
+                )
+                await self.refreshConnectedDevices(autoSelectIfFound: false)
+                self.statusNotice = "已从 \(deviceName) 删除 \(deletedCount) 首歌曲"
+            } catch {
+                self.deviceErrorMessage = "删除歌曲失败：\(error.localizedDescription)"
+            }
+        }
     }
 
     // MARK: - 本地转换队列导入文件与拖拽
