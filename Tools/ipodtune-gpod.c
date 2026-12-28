@@ -1123,7 +1123,15 @@ static int cmd_init_mock(const char *mount_path, const char *model_num, const ch
     return 0;
 }
 
+/* 将 libgpod 内部的 g_print 警告统一重定向到 stderr，避免污染 stdout 的 JSON 输出 */
+static void gprint_to_stderr(const gchar *string) {
+    if (string) {
+        fputs(string, stderr);
+    }
+}
+
 int main(int argc, char **argv) {
+    g_set_print_handler(gprint_to_stderr);
     if (argc < 2) {
         fprintf(stderr, "Usage: ipodtune-gpod <usb-probe|usb-remount|list|import|repair-tags|delete|sync-progress|init-mock> [options]\n");
         return 1;

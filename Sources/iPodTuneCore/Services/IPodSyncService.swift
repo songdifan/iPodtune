@@ -166,8 +166,12 @@ public final class IPodSyncService: Sendable {
         guard let data = try? await runProcess(
             executableURL: helper,
             arguments: ["list", "--mount", mountURL.path, "--art-cache", artCacheDir.path]
-        ),
-        let payload = try? JSONDecoder().decode(GpodListPayload.self, from: data) else {
+        ) else {
+            return nil
+        }
+
+        let cleanedData = Self.extractDeviceJSONData(from: data)
+        guard let payload = try? JSONDecoder().decode(GpodListPayload.self, from: cleanedData) else {
             return nil
         }
 
@@ -243,6 +247,19 @@ public final class IPodSyncService: Sendable {
             tracks: tracks,
             playlistSummaries: playlists
         )
+    }
+
+    /// 剥离 stdout 前置非 JSON 警告日志，并对异常字节做 UTF-8 容错清洗
+    private static func extractDeviceJSONData(from data: Data) -> Data {
+        let marker = Data("{\"device\":".utf8)
+        let slice: Data
+        if let range = data.range(of: marker) {
+            slice = data.subdata(in: range.lowerBound..<data.endIndex)
+        } else {
+            slice = data
+        }
+        let utf8Safe = String(decoding: slice, as: UTF8.self)
+        return Data(utf8Safe.utf8)
     }
 
     // MARK: - 4.5 补全 M4A/音频文件内嵌标签与一键写回修复 iPod 数据库
