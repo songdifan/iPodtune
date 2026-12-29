@@ -917,9 +917,11 @@ public final class IPodSyncService: Sendable {
                 if process.terminationStatus == 0 {
                     continuation.resume(returning: outBox.get())
                 } else {
-                    let errStr = String(data: errBox.get(), encoding: .utf8)?
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                        ?? "退出码 \(process.terminationStatus)"
+                    let errStr = Self.formatHelperError(
+                        errBox.get(),
+                        exitCode: process.terminationStatus,
+                        fallbackPrefix: "操作失败"
+                    )
                     continuation.resume(throwing: IPodSyncError.helperFailed(errStr))
                 }
             }
@@ -961,8 +963,11 @@ public final class IPodSyncService: Sendable {
                     continuation.resume(returning: ())
                 } else {
                     let errData = stderr.fileHandleForReading.readDataToEndOfFile()
-                    let errStr = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                        ?? "写入 iPod 失败 (退出码 \(proc.terminationStatus))"
+                    let errStr = Self.formatHelperError(
+                        errData,
+                        exitCode: proc.terminationStatus,
+                        fallbackPrefix: "写入 iPod 失败"
+                    )
                     continuation.resume(throwing: IPodSyncError.helperFailed(errStr))
                 }
             }
@@ -974,6 +979,30 @@ public final class IPodSyncService: Sendable {
                 continuation.resume(throwing: IPodSyncError.helperFailed(error.localizedDescription))
             }
         }
+    }
+
+    /// 过滤 libgpod 冗余诊断日志，优先提取核心错误信息
+    private static func formatHelperError(_ data: Data, exitCode: Int32, fallbackPrefix: String) -> String {
+        let raw = String(decoding: data, as: UTF8.self)
+        let lines = raw
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        let meaningful = lines.filter { line in
+            !line.hasPrefix("Could not find corresponding track (")
+                && !line.hasPrefix("[mk_")
+                && !line.contains("CRITICAL **:")
+                && !line.contains("WARNING **:")
+        }
+
+        if !meaningful.isEmpty {
+            return meaningful.suffix(3).joined(separator: "\n")
+        }
+        if !lines.isEmpty {
+            return lines.suffix(3).joined(separator: "\n")
+        }
+        return "\(fallbackPrefix) (退出码 \(exitCode))"
     }
 }
 

@@ -18,8 +18,112 @@
 #include <IOKit/usb/IOUSBLib.h>
 #include <itdb.h>
 #include <itdb_device.h>
+#include <CommonCrypto/CommonCryptor.h>
 
 #define APPLE_VID 0x05ac
+
+static int hex_nibble(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/* 若支持 SQLite 的机型（如 nano 5G / Hash72）缺少 HashInfo，从现有 iTunesCDB/iTunesDB 离线提取并生成 */
+static bool bootstrap_hashinfo_on_mount(const char *mount_path, Itdb_Device *dev) {
+    if (!mount_path || !dev) return false;
+    if (!itdb_device_supports_sqlite_db(dev)) return true;
+
+    ItdbChecksumType cs = itdb_device_get_checksum_type(dev);
+    if (cs != ITDB_CHECKSUM_HASH72 && cs != ITDB_CHECKSUM_HASH58) return true;
+
+    gchar *hashinfo_path = g_build_filename(mount_path, "iPod_Control", "Device", "HashInfo", NULL);
+    if (g_file_test(hashinfo_path, G_FILE_TEST_EXISTS)) {
+        g_free(hashinfo_path);
+        return true;
+    }
+
+    const gchar *uuid_str = itdb_device_get_uuid(dev);
+    if (!uuid_str || strlen(uuid_str) < 16) {
+        g_free(hashinfo_path);
+        return false;
+    }
+
+    uint8_t uuid_bytes[20];
+    memset(uuid_bytes, 0, sizeof(uuid_bytes));
+    size_t ulen = strlen(uuid_str);
+    for (size_t i = 0; i + 1 < ulen && (i / 2) < sizeof(uuid_bytes); i += 2) {
+        int hi = hex_nibble(uuid_str[i]);
+        int lo = hex_nibble(uuid_str[i + 1]);
+        if (hi < 0 || lo < 0) break;
+        uuid_bytes[i / 2] = (uint8_t)((hi << 4) | lo);
+    }
+
+    static const uint8_t aes_key[16] = {
+        0x61, 0x8c, 0xa1, 0x0d, 0xc7, 0xf5, 0x7f, 0xd3,
+        0xb4, 0x72, 0x3e, 0x08, 0x15, 0x74, 0x63, 0xd7
+    };
+
+    const char *candidates[2] = { "iTunesCDB", "iTunesDB" };
+    bool extracted = false;
+    for (int i = 0; i < 2 && !extracted; i++) {
+        gchar *db_path = g_build_filename(mount_path, "iPod_Control", "iTunes", candidates[i], NULL);
+        if (g_file_test(db_path, G_FILE_TEST_EXISTS)) {
+            gchar *contents = NULL;
+            gsize len = 0;
+            if (g_file_get_contents(db_path, &contents, &len, NULL) && contents) {
+                if (len >= 0xA0 && memcmp(contents, "mhbd", 4) == 0 &&
+                    (unsigned char)contents[0x72] == 0x01 && (unsigned char)contents[0x73] == 0x00) {
+                    uint8_t sig[46];
+                    memcpy(sig, contents + 0x72, 46);
+
+                    /* 按 libgpod 规则清零 db_id / hash58 / hash72 后计算 SHA1 */
+                    memset(contents + 0x18, 0, 8);
+                    memset(contents + 0x32, 0, 20);
+                    memset(contents + 0x72, 0, 46);
+
+                    uint8_t sha1[20];
+                    gsize sha1_len = sizeof(sha1);
+                    GChecksum *cksum = g_checksum_new(G_CHECKSUM_SHA1);
+                    g_checksum_update(cksum, (const guchar *)contents, (gssize)len);
+                    g_checksum_get_digest(cksum, sha1, &sha1_len);
+                    g_checksum_free(cksum);
+
+                    uint8_t iv[16];
+                    size_t out_len = 0;
+                    CCCryptorStatus st = CCCrypt(
+                        kCCDecrypt,
+                        kCCAlgorithmAES,
+                        0,
+                        aes_key,
+                        sizeof(aes_key),
+                        sha1,
+                        sig + 14,
+                        16,
+                        iv,
+                        sizeof(iv),
+                        &out_len
+                    );
+                    if (st == kCCSuccess && out_len == 16) {
+                        uint8_t hash_info[54];
+                        memcpy(hash_info, "HASHv0", 6);
+                        memcpy(hash_info + 6, uuid_bytes, 20);
+                        memcpy(hash_info + 26, sig + 2, 12);
+                        memcpy(hash_info + 38, iv, 16);
+                        if (g_file_set_contents(hashinfo_path, (const gchar *)hash_info, sizeof(hash_info), NULL)) {
+                            extracted = true;
+                        }
+                    }
+                }
+                g_free(contents);
+            }
+        }
+        g_free(db_path);
+    }
+
+    g_free(hashinfo_path);
+    return extracted;
+}
 
 static bool is_classic_mass_storage_ipod_pid(uint16_t pid) {
     if (pid >= 0x1201 && pid <= 0x1267) return true;
@@ -450,6 +554,8 @@ static int cmd_list(const char *mount_path, const char *art_cache_dir) {
         dev = itdb->device;
     }
 
+    bootstrap_hashinfo_on_mount(mount_path, dev);
+
     const Itdb_IpodInfo *info = dev ? itdb_device_get_ipod_info(dev) : NULL;
     const char *gen_str = info ? itdb_info_get_ipod_generation_string(info->ipod_generation) : "Unknown";
     const char *model_str = info ? itdb_info_get_ipod_model_name_string(info->ipod_model) : "iPod";
@@ -658,6 +764,8 @@ static int cmd_import(const char *mount_path, const char *spec_path, const char 
         }
     }
 
+    bootstrap_hashinfo_on_mount(mount_path, itdb->device);
+
     Itdb_Playlist *mpl = itdb_playlist_mpl(itdb);
     if (!mpl) {
         mpl = itdb_playlist_new("iPod", FALSE);
@@ -797,6 +905,8 @@ static int cmd_repair_tags(const char *mount_path, const char *spec_path, const 
         return 1;
     }
 
+    bootstrap_hashinfo_on_mount(mount_path, itdb->device);
+
     int repaired = 0;
     for (GList *l = itdb->tracks; l != NULL; l = l->next) {
         Itdb_Track *tr = (Itdb_Track *)l->data;
@@ -872,6 +982,7 @@ static int cmd_delete(const char *mount_path, const char *spec_path, const char 
         return 1;
     }
 
+    bootstrap_sysinfo_on_mount(mount_path);
     backup_existing_databases(mount_path, backup_dir);
 
     GKeyFile *kf = g_key_file_new();
@@ -911,6 +1022,8 @@ static int cmd_delete(const char *mount_path, const char *spec_path, const char 
         g_key_file_free(kf);
         return 1;
     }
+
+    bootstrap_hashinfo_on_mount(mount_path, itdb->device);
 
     GPtrArray *to_delete = g_ptr_array_new();
     for (GList *l = itdb->tracks; l != NULL; l = l->next) {
@@ -991,6 +1104,7 @@ static int cmd_sync_progress(const char *mount_path, const char *spec_path, cons
         return 1;
     }
 
+    bootstrap_sysinfo_on_mount(mount_path);
     backup_existing_databases(mount_path, backup_dir);
 
     GKeyFile *kf = g_key_file_new();
@@ -1024,6 +1138,8 @@ static int cmd_sync_progress(const char *mount_path, const char *spec_path, cons
         g_key_file_free(kf);
         return 1;
     }
+
+    bootstrap_hashinfo_on_mount(mount_path, itdb->device);
 
     Itdb_Track *target = NULL;
     for (GList *l = itdb->tracks; l != NULL; l = l->next) {
