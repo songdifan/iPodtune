@@ -307,6 +307,88 @@ public struct ConnectedIPodState: Identifiable, Hashable, Sendable {
         return id
     }
 
+    /// 供 DeviceArtwork 与 DBBackups 使用的设备专属目录名（防止多台/同型号设备封面与备份混用）
+    public var cacheFolderName: String {
+        Self.makeCacheFolderName(
+            volumeName: volumeName,
+            firewireGuid: firewireGuid,
+            serialNumber: serialNumber,
+            mountURL: mountURL
+        )
+    }
+
+    public static func makeCacheFolderName(
+        volumeName: String,
+        firewireGuid: String,
+        serialNumber: String,
+        mountURL: URL?
+    ) -> String {
+        var hardwareID = normalizeHardwareID(firewireGuid)
+        if hardwareID.isEmpty {
+            hardwareID = normalizeHardwareID(serialNumber)
+        }
+        if hardwareID.isEmpty, let mountURL {
+            hardwareID = readSysInfoHardwareID(at: mountURL)
+        }
+        if hardwareID.isEmpty, let last = mountURL?.lastPathComponent, !last.isEmpty {
+            hardwareID = sanitizeFolderComponent(last)
+        }
+        if hardwareID.isEmpty {
+            hardwareID = "unknown"
+        }
+
+        let cleanVol = sanitizeFolderComponent(volumeName)
+        if cleanVol.isEmpty || cleanVol.caseInsensitiveCompare(hardwareID) == .orderedSame {
+            return hardwareID
+        }
+        return "\(cleanVol)_\(hardwareID)"
+    }
+
+    private static func normalizeHardwareID(_ raw: String) -> String {
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.lowercased().hasPrefix("0x") {
+            trimmed = String(trimmed.dropFirst(2))
+        }
+        return sanitizeFolderComponent(trimmed).uppercased()
+    }
+
+    private static func readSysInfoHardwareID(at mountURL: URL) -> String {
+        let sysInfoURL = mountURL
+            .appendingPathComponent("iPod_Control", isDirectory: true)
+            .appendingPathComponent("Device", isDirectory: true)
+            .appendingPathComponent("SysInfo")
+        guard let text = try? String(contentsOf: sysInfoURL, encoding: .utf8) else { return "" }
+        var serial = ""
+        for line in text.components(separatedBy: .newlines) {
+            let parts = line.split(separator: ":", maxSplits: 1).map {
+                $0.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            guard parts.count == 2 else { continue }
+            if parts[0].caseInsensitiveCompare("FirewireGuid") == .orderedSame {
+                let norm = normalizeHardwareID(parts[1])
+                if !norm.isEmpty { return norm }
+            } else if parts[0].caseInsensitiveCompare("SerialNumber") == .orderedSame {
+                serial = normalizeHardwareID(parts[1])
+            }
+        }
+        return serial
+    }
+
+    private static func sanitizeFolderComponent(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let replaced = trimmed.unicodeScalars.map { scalar -> Character in
+            if CharacterSet.alphanumerics.contains(scalar) || scalar == "-" || scalar == "_" {
+                return Character(scalar)
+            }
+            return "_"
+        }
+        let result = String(replaced)
+            .replacingOccurrences(of: "__", with: "_")
+            .trimmingCharacters(in: CharacterSet(charactersIn: "_"))
+        return String(result.prefix(48))
+    }
+
     public var usedCapacityBytes: Int64 {
         max(0, totalCapacityBytes - availableCapacityBytes)
     }

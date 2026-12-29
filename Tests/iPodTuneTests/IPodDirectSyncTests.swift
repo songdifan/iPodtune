@@ -226,7 +226,16 @@ final class IPodDirectSyncTests: XCTestCase {
 
             let artURL = try XCTUnwrap(tr.artworkURL, "彩屏 iPod 应能从 ArtworkDB 提取出专辑封面")
             XCTAssertTrue(FileManager.default.fileExists(atPath: artURL.path))
+            XCTAssertTrue(
+                artURL.path.contains("/DeviceArtwork/\(reloaded.cacheFolderName)/"),
+                "封面缓存应按设备专属目录隔离，实际路径：\(artURL.path)"
+            )
         }
+
+        let expectedBackupDir = customCache
+            .appendingPathComponent("DBBackups", isDirectory: true)
+            .appendingPathComponent(reloaded.cacheFolderName, isDirectory: true)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: expectedBackupDir.path), "DB 备份应按设备专属目录隔离")
 
         // 6. 校验同时保存到 Mac 目录的副本存在
         XCTAssertTrue(FileManager.default.fileExists(atPath: macSaveDir.appendingPathComponent("UnsupportedHiRes.m4a").path))
@@ -313,6 +322,26 @@ final class IPodDirectSyncTests: XCTestCase {
                 XCTAssertGreaterThan(withArtist.count, 0, "M4A 歌曲应能从文件内嵌标签自动补全歌手名称")
             }
         }
+    }
+
+    func testPerDeviceCacheFolderIsolationForSameModelIPods() {
+        let folderA = ConnectedIPodState.makeCacheFolderName(
+            volumeName: "iPod",
+            firewireGuid: "000A27002060BC9E",
+            serialNumber: "YM012345ABC",
+            mountURL: URL(fileURLWithPath: "/Volumes/iPod")
+        )
+        let folderB = ConnectedIPodState.makeCacheFolderName(
+            volumeName: "iPod",
+            firewireGuid: "0x000A270013FC3736",
+            serialNumber: "8K005CVT9ZS",
+            mountURL: URL(fileURLWithPath: "/Volumes/iPod 1")
+        )
+        XCTAssertNotEqual(folderA, folderB, "同型号同名卷的物理设备必须分配不同的缓存目录")
+        XCTAssertEqual(folderA, "iPod_000A27002060BC9E")
+        XCTAssertEqual(folderB, "iPod_000A270013FC3736")
+        XCTAssertFalse(folderA.contains("/"))
+        XCTAssertFalse(folderB.contains("/"))
     }
 
     private func runSync(_ executable: URL, args: [String]) throws {

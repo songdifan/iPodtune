@@ -160,7 +160,20 @@ public final class IPodSyncService: Sendable {
         cacheDirectory: URL
     ) async -> ConnectedIPodState? {
         guard let helper = locator.gpodHelperURL else { return nil }
-        let artCacheDir = cacheDirectory.appendingPathComponent("DeviceArtwork", isDirectory: true)
+        let volValues = try? mountURL.resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityKey, .volumeNameKey])
+        let totalBytes = Int64(volValues?.volumeTotalCapacity ?? 0)
+        let availBytes = Int64(volValues?.volumeAvailableCapacity ?? 0)
+        let volName = volValues?.volumeName ?? mountURL.lastPathComponent
+
+        let deviceFolder = ConnectedIPodState.makeCacheFolderName(
+            volumeName: volName,
+            firewireGuid: usbPresence?.firewireGuid ?? "",
+            serialNumber: usbPresence?.serialNumber ?? "",
+            mountURL: mountURL
+        )
+        let artCacheDir = cacheDirectory
+            .appendingPathComponent("DeviceArtwork", isDirectory: true)
+            .appendingPathComponent(deviceFolder, isDirectory: true)
         try? FileManager.default.createDirectory(at: artCacheDir, withIntermediateDirectories: true)
 
         guard let data = try? await runProcess(
@@ -179,11 +192,6 @@ public final class IPodSyncService: Sendable {
             ?? usbPresence?.matchedDeviceID
             ?? "ipod-5g-video"
         let recognized = IPodCatalog.allDevices.first { $0.id == matchedID } ?? IPodCatalog.defaultDevice
-
-        let volValues = try? mountURL.resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityKey, .volumeNameKey])
-        let totalBytes = Int64(volValues?.volumeTotalCapacity ?? 0)
-        let availBytes = Int64(volValues?.volumeAvailableCapacity ?? 0)
-        let volName = volValues?.volumeName ?? mountURL.lastPathComponent
 
         let serial = !payload.device.serialNumber.isEmpty ? payload.device.serialNumber : (usbPresence?.serialNumber ?? "")
         let guid = !payload.device.firewireGuid.isEmpty ? payload.device.firewireGuid : (usbPresence?.firewireGuid ?? "")
@@ -439,7 +447,9 @@ public final class IPodSyncService: Sendable {
         let targets = connected.tracks.filter { $0.isMetadataHydratedFromFile && (!$0.artist.isEmpty || !$0.album.isEmpty) }
         guard !targets.isEmpty else { return 0 }
 
-        let backupDir = cacheDirectory.appendingPathComponent("DBBackups", isDirectory: true)
+        let backupDir = cacheDirectory
+            .appendingPathComponent("DBBackups", isDirectory: true)
+            .appendingPathComponent(connected.cacheFolderName, isDirectory: true)
         try FileManager.default.createDirectory(at: backupDir, withIntermediateDirectories: true)
 
         var lines: [String] = []
@@ -486,7 +496,9 @@ public final class IPodSyncService: Sendable {
         }
         guard !tracks.isEmpty else { return 0 }
 
-        let backupDir = cacheDirectory.appendingPathComponent("DBBackups", isDirectory: true)
+        let backupDir = cacheDirectory
+            .appendingPathComponent("DBBackups", isDirectory: true)
+            .appendingPathComponent(connected.cacheFolderName, isDirectory: true)
         try FileManager.default.createDirectory(at: backupDir, withIntermediateDirectories: true)
 
         var lines: [String] = []
@@ -533,7 +545,9 @@ public final class IPodSyncService: Sendable {
             throw IPodSyncError.gpodHelperNotFound
         }
 
-        let backupDir = cacheDirectory.appendingPathComponent("DBBackups", isDirectory: true)
+        let backupDir = cacheDirectory
+            .appendingPathComponent("DBBackups", isDirectory: true)
+            .appendingPathComponent(connected.cacheFolderName, isDirectory: true)
         try FileManager.default.createDirectory(at: backupDir, withIntermediateDirectories: true)
 
         let bookmarkMs = max(0, Int((positionSeconds * 1000.0).rounded()))
@@ -592,6 +606,7 @@ public final class IPodSyncService: Sendable {
             .appendingPathComponent("ImportBatch-\(UUID().uuidString)", isDirectory: true)
         let backupDir = config.cacheDirectory
             .appendingPathComponent("DBBackups", isDirectory: true)
+            .appendingPathComponent(connected.cacheFolderName, isDirectory: true)
         try fm.createDirectory(at: batchCacheDir, withIntermediateDirectories: true)
         try fm.createDirectory(at: backupDir, withIntermediateDirectories: true)
 

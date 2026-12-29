@@ -1245,7 +1245,9 @@ final class AppViewModel {
         }
         guard let audioURL = track.audioURL else { return nil }
 
-        let key = track.dbid.isEmpty ? "\(track.trackID)" : track.dbid
+        let deviceFolder = activeConnectedIPod?.cacheFolderName ?? "default"
+        let rawKey = track.dbid.isEmpty ? "\(track.trackID)" : track.dbid
+        let key = "\(deviceFolder)::\(rawKey)"
         if let cached = embeddedArtworkCache[key], FileManager.default.fileExists(atPath: cached.path) {
             return cached
         }
@@ -1253,8 +1255,10 @@ final class AppViewModel {
             return nil
         }
 
-        let artDir = config.cacheDirectory.appendingPathComponent("DeviceArtwork", isDirectory: true)
-        let targetURL = artDir.appendingPathComponent("embedded_\(key).jpg")
+        let artDir = config.cacheDirectory
+            .appendingPathComponent("DeviceArtwork", isDirectory: true)
+            .appendingPathComponent(deviceFolder, isDirectory: true)
+        let targetURL = artDir.appendingPathComponent("embedded_\(rawKey).jpg")
         if FileManager.default.fileExists(atPath: targetURL.path) {
             embeddedArtworkCache[key] = targetURL
             return targetURL
